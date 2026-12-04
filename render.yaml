@@ -1,0 +1,23 @@
+services:
+  - type: web
+    name: tripmates
+    runtime: docker
+    # 免费 Web Service，不挂付费磁盘；数据存入 Supabase 免费数据库。
+    plan: free
+    region: singapore
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: HOST
+        value: 0.0.0.0
+      - key: DATA_DIR
+        value: /tmp/tripmates
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: SUPABASE_TABLE
+        value: tripmates_state

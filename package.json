@@ -1,0 +1,16 @@
+{
+  "name": "tongxing-tripmates",
+  "version": "1.0.0",
+  "private": true,
+  "description": "同行 TripMates — 多人实时协作智能旅行攻略工具",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node server.js",
+    "backup": "node scripts/backup.js",
+    "migrate:supabase": "node scripts/migrate-to-supabase.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

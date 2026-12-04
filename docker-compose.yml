@@ -1,0 +1,16 @@
+services:
+  tripmates:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "3123:3123"
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: 3123
+      DATA_DIR: /data
+    volumes:
+      - tripmates_data:/data
+
+volumes:
+  tripmates_data:

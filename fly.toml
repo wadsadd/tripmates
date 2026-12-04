@@ -1,0 +1,28 @@
+# 修改为你在 fly.io 上唯一的 app 名称
+app = "tripmates"
+primary_region = "sin"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  NODE_ENV = "production"
+  HOST = "0.0.0.0"
+  PORT = "3123"
+  DATA_DIR = "/data"
+
+[[mounts]]
+  source = "tripmates_data"
+  destination = "/data"
+
+[http_service]
+  internal_port = 3123
+  force_https = true
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+  min_machines_running = 1
+
+[[vm]]
+  memory = "512mb"
+  cpu_kind = "shared"
+  cpus = 1

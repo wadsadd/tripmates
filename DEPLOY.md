@@ -54,17 +54,11 @@ cloudflared tunnel --url http://localhost:3123
 
 1. 打开 <https://supabase.com>，注册（不需要信用卡）。
 2. 新建项目，区域选 Singapore 或离你最近的免费区域。
-3. 进入 **SQL Editor**，执行：
-
-```sql
-create table if not exists public.tripmates_state (
-  id text primary key,
-  data jsonb not null,
-  updated_at timestamptz not null default now()
-);
-
-alter table public.tripmates_state enable row level security;
-```
+3. 进入 **SQL Editor**，直接执行仓库根目录的 `supabase-schema.sql`。它会创建：
+   - `tripmates_state`：行程 / 行李 / 账单 / 打卡 / 旅拍元数据
+   - `trip_media`：图片对象登记
+   - 私有 Storage bucket `trip-images`（5MB 限制）
+   - RLS：拒绝 anon/authenticated 浏览器直连，只有服务端 service_role 可访问
 
 > 服务端使用 `service_role` key，会绕过 RLS。**不要把 service_role key 放进前端代码或公开仓库。**
 
@@ -72,12 +66,27 @@ alter table public.tripmates_state enable row level security;
    - `Project URL`：形如 `https://xxxx.supabase.co`
    - `service_role` key（不是 anon key）
 
-### 第 2 步：把代码推到 GitHub
+### 第 2 步：配置高德地图 Key
+
+1. 在高德开放平台控制台为这个 Web Key 配置域名白名单：
+   - 本地开发：`localhost` / `127.0.0.1`
+   - Render：`*.onrender.com` 或你的自定义域名
+   - 临时预览：当前的 `*.loca.lt` 域名
+
+> 高德当前 Key 若返回 `INVALID_USER_DOMAIN`，说明域名白名单没有包含正在访问的域名；必须先在[高德控制台](https://console.amap.com/)把上述域名加入白名单，地图才会显示。
+2. 环境变量填写：
+   - `AMAP_JS_KEY` = Web 端 Key
+   - `AMAP_SECURITY_CODE` = 安全密钥
+3. 这两个值会通过 `/api/config` 下发给浏览器，属于客户端公开字段；不要填成服务端 Key。
+
+如果地图显示“高德地图未能加载”，优先检查：Key 类型、安全密钥、域名白名单、网络。
+
+### 第 3 步：把代码推到 GitHub
 
 - 建一个仓库，上传本项目（不要上传 `data/`，`.gitignore` 已经排除）。
 - 也可以使用 `tripmates-public.zip` 作为上传包。
 
-### 第 3 步：Render 一键 Blueprint
+### 第 4 步：Render 一键 Blueprint
 
 1. 打开 <https://dashboard.render.com/>，注册（免费方案通常不需要信用卡）。
 2. **New → Blueprint**，选择你的 GitHub 仓库。
@@ -85,6 +94,9 @@ alter table public.tripmates_state enable row level security;
 4. 在环境变量中填入：
    - `SUPABASE_URL` = 你的 Project URL
    - `SUPABASE_SERVICE_ROLE_KEY` = 你的 service_role key
+   - `AMAP_JS_KEY` / `AMAP_SECURITY_CODE` = 高德 Web Key 与安全密钥
+   - `SUPABASE_STORAGE_BUCKET` = `trip-images`
+   - `REQUIRE_SUPABASE_STORAGE` = `1`
 5. 部署完成后会得到：
 
 ```text
@@ -105,6 +117,8 @@ https://tripmates-xxxx.onrender.com
 ```
 
 `backend` 是 `supabase` 就说明数据已经走免费数据库，不再是临时磁盘。
+
+图片上传后检查 Supabase Storage 的 `trip-images/rooms/...` 是否有对象；没有对象说明 bucket 或 service_role 配置有问题。
 
 ### 免费额度注意事项
 
@@ -135,11 +149,37 @@ node scripts/migrate-to-supabase.mjs
 
 ### 自己的 VPS（已有服务器时最稳）
 
+Docker：
+
 ```bash
 docker compose up -d --build
 ```
 
-数据卷 `tripmates_data` 会持久化。加 Caddy/Nginx 配 HTTPS 域名即可公网访问。
+或 PM2（项目自带 `ecosystem.config.cjs`）：
+
+```bash
+npm install -g pm2
+npm install
+npm run build
+pm2 start ecosystem.config.cjs
+pm2 save
+```
+
+数据卷 / `DATA_DIR` 会持久化。加 Caddy/Nginx 配 HTTPS 域名即可公网访问。
+
+### 每次代码更新后的完整部署
+
+```bash
+cd /path/to/tripmates
+git pull
+npm install
+npm run build
+pm2 restart tripmates --update-env
+pm2 logs tripmates --lines 50
+```
+
+> 改了 `render.yaml` 或环境变量后，Render 需要重新部署；改了数据库结构先执行 `supabase-schema.sql`。
+> 单实例部署：当前使用 JSON 状态和 SSE，不要横向开多副本同时写同一份 state。
 
 ### Koyeb / Zeabur
 

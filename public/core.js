@@ -30,9 +30,14 @@ export const S = {
   lugScope: 'shared',
   lugMember: null,
   pendingJoin: new URLSearchParams(location.search).get('join') || '',
-  pendingSpot: null,
   accountMenu: false,
-  lastRoute: null
+  lastRoute: null,
+  mediaTab: 'checkins',
+  photoFilter: 'all',
+  routeCache: {},
+  routeLoading: {},
+  pointWeather: {},
+  pointWeatherLoading: {}
 };
 
 export const CATEGORIES = [
@@ -607,6 +612,75 @@ export function clearSession(render = true) {
   localStorage.removeItem('tm_user');
   history.replaceState(null, '', location.pathname);
   if (render) window.dispatchEvent(new CustomEvent('tm:need-render'));
+}
+
+export function imageUrl(path) {
+  if (!path) return '';
+  if (/^data:image\//.test(path) || /^https?:\/\//.test(path)) return path;
+  if (!S.room) return '';
+  return '/api/rooms/' + encodeURIComponent(S.room.id) + '/images?path=' + encodeURIComponent(path) + '&token=' + encodeURIComponent(S.token);
+}
+
+export function compressImageFile(file, max = 1400, quality = 0.78) {
+  return new Promise((resolve, reject) => {
+    if (!file || !file.type.startsWith('image/')) return reject(new Error('请选择图片文件'));
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('图片读取失败'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('图片格式不支持'));
+      img.onload = () => {
+        const ratio = Math.min(1, max / Math.max(img.width, img.height));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(img.width * ratio));
+        canvas.height = Math.max(1, Math.round(img.height * ratio));
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        resolve(canvas.toDataURL('image/jpeg', quality));
+      };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+export function extractPalette(dataUrl, count = 5) {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onerror = () => resolve([]);
+    img.onload = () => {
+      try {
+        const size = 64;
+        const canvas = document.createElement('canvas');
+        canvas.width = size; canvas.height = size;
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        ctx.drawImage(img, 0, 0, size, size);
+        const data = ctx.getImageData(0, 0, size, size).data;
+        const buckets = new Map();
+        for (let i = 0; i < data.length; i += 16) {
+          const r = data[i], g = data[i + 1], b = data[i + 2], a = data[i + 3];
+          if (a < 180 || r > 245 && g > 245 && b > 245) continue;
+          const key = [Math.round(r / 32), Math.round(g / 32), Math.round(b / 32)].join(',');
+          const cur = buckets.get(key) || { r: 0, g: 0, b: 0, n: 0 };
+          cur.r += r; cur.g += g; cur.b += b; cur.n++;
+          buckets.set(key, cur);
+        }
+        const list = [...buckets.values()].filter((v) => v.n >= 3).sort((a, b) => b.n - a.n).slice(0, count);
+        const hex = (v) => '#' + [v.r, v.g, v.b].map((n) => Math.round(n / v.n).toString(16).padStart(2, '0')).join('');
+        resolve(list.map(hex));
+      } catch (_) { resolve([]); }
+    };
+    img.src = dataUrl;
+  });
+}
+
+export async function uploadRoomImage(dataUrl, kind) {
+  if (!S.room) throw new Error('旅程未加载');
+  const data = await api('/api/rooms/' + encodeURIComponent(S.room.id) + '/images', {
+    method: 'POST',
+    body: { dataUrl, kind }
+  });
+  return data;
 }
 
 /* ------------------------------------------------------------------ */

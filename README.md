@@ -4,12 +4,6 @@
 
 一个**零依赖**的全栈旅行规划 Web 应用：多人实时协作、智能路线、分栏行李、AA 记账、行前准备与 PDF 攻略导出，全部在一个链接里完成。
 
-![首页](screenshots/01-landing.png)
-![旅程概览](screenshots/02-overview.png)
-![每日行程](screenshots/03-itinerary.png)
-![AA 账单](screenshots/04-expenses.png)
-![手机端](screenshots/05-mobile.png)
-![云南环线](screenshots/06-yunnan.png)
 
 ---
 
@@ -18,6 +12,8 @@
 要求：Node.js 20+（无需安装任何 npm 依赖）。
 
 ```bash
+# Windows: copy .env.example .env；macOS/Linux: cp .env.example .env
+# 填入高德 AMAP_JS_KEY / AMAP_SECURITY_CODE；如用 Supabase 再填 SUPABASE_URL / SERVICE_ROLE_KEY
 node server.js
 ```
 
@@ -35,7 +31,9 @@ node server.js
 - 本机/VPS：`DATA_DIR` 指向持久磁盘，自动每日备份并保留 30 天
 - **免费公网方案**：`SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY` 接入 Supabase 免费数据库；应用部署到 **Render 免费 Web Service**，无需绑卡、无需持久卷，电脑关机也能访问
 
-`render.yaml` 已按「Supabase + Render Free」配好；健康检查 `/api/health` 的 `storage.backend` 会显示 `supabase`。  
+`render.yaml` 已按「Supabase + Render Free」配好；健康检查 `/api/health` 的 `storage.backend` 会显示 `supabase`。
+
+> 高德 Web Key 必须在控制台配置域名白名单（localhost、Render 域名、临时隧道域名）；否则会返回 `INVALID_USER_DOMAIN`，地图不会加载。  
 注意：Vercel Serverless 不适合本项目的 SSE 长连接；Oracle Always Free 需要信用卡验证，不符合零绑卡要求。
 
 > 免费服务会休眠，首次访问可能稍慢；免费额度与规则可能调整，但数据在 Supabase 数据库中，不会因应用重启而丢失。
@@ -55,12 +53,12 @@ node server.js
 ### 2. 每日行程 + 智能路线
 - 每天独立页面：地图、时间轴、待办、避坑、当日花费
 - 自定义多城路线：新建时可填路线名称、途经区域、主要风景与地图中心；也可一键生成「云南环线」7 天初稿（昆明 → 大理 → 丽江 → 香格里拉），创建后继续自由增删
-- 地图点位按真实经纬度落点，移动端 / 桌面端都可拖动、缩放
+- 高德真实地图界面，点位使用 GCJ-02 坐标，移动端 / 桌面端可拖动缩放
 - 点位类型：景点 / 餐厅 / 住宿 / 交通 / 购物 / 其他
 - 拖拽调整顺序，路线、距离、耗时、交通预算即时重算
-- 智能排序：最近邻 + 2-opt，从住宿出发减少折返
-- 每天 6 种交通方式：步行、地铁公交、公交、打车、自驾、高铁
-- 自动估算每段距离、时间、费用，并可一键对比全部交通方式
+- 高德地图真实地图界面、真实 POI、真实路线、真实耗时与高德导航 URI
+- 支持步行、公交/地铁、打车/驾车、骑行；路线和耗时全部来自高德，不做估算
+- 点位必须绑定高德 GCJ-02 坐标
 - 预约时间、门票、闭馆时间、避坑提醒、游玩备注
 - 一键生成目的地初稿（景点 + 餐厅 + 住宿）
 
@@ -87,7 +85,9 @@ node server.js
 - 根据温度、降水、温差生成分层穿搭建议
 - 根据目的地的湖 / 山 / 古城 / 海 / 沙漠 / 雪景等场景色推荐穿搭色板
 - 当地禁忌、避雷贴士、当地美食
-- 精选网红打卡点（机位、最佳时间、拍照提示），可一键加入某天行程
+- 打卡点完全由用户手动创建：搜索高德 POI、地图选点、上传照片、填写备注、勾选完成状态；不提供任何系统自动推荐
+- 旅拍独立栏目：灵感库（拍照姿势参考）+ 成片库（旅行实拍），支持点赞、评论、优质大片筛选
+- 图片统一使用 Supabase Storage，自动压缩，按旅程权限访问；自己可删自己的图片，房主最高权限
 
 ### 6. 一键导出
 - **完整 PDF 攻略**：封面、总览、每日时间轴、交通费用、行李、账单与 AA 结算、行前准备、打卡点
@@ -100,22 +100,28 @@ node server.js
 
 ```
 server.js                 Node HTTP 服务：REST、SSE、JSON 持久化、天气/地点代理
-shared/destinations.js    16 个目的地精选数据（点位 / 打卡 / 禁忌 / 美食）
+shared/destinations.js    16 个目的地参考数据（点位 / 禁忌 / 美食）
 public/index.html         应用外壳与 SVG 图标库
 public/styles.css         设计系统与响应式样式
 public/core.js            状态、工具、场景插画、弹窗、费用计算
-public/map.js             无依赖地图渲染、路线算法、交通估算
+public/map.js             高德地图、POI 搜索、真实路线与导航 URI
 public/actions.js         API 调用与房间同步
 public/views.js           首页、旅程工作台、每日行程、行李、账单、准备
 public/modals.js          创建 / 邀请 / 点位 / 账单 / 模板等弹窗
 public/export.js          PDF 与 CSV 导出
 public/app.js             路由、事件、SSE、表单交互
+supabase-schema.sql       Supabase 表 / RLS / 私有 Storage bucket
+scripts/backup.js         手动备份
+scripts/migrate-to-supabase.mjs  本地数据迁移到 Supabase
+scripts/build.js          部署构建检查（原生前端无需打包）
+ecosystem.config.cjs      PM2 配置
 data/db.json              运行时数据（自动生成）
 ```
 
 - 前端纯原生 ES Modules，无构建步骤、无第三方运行时依赖
 - 服务端 Node 原生 `http`，SSE 做实时广播，JSON 原子写入持久化
-- 地图底图使用 OpenStreetMap 瓦片；无网络时自动降级为「路线示意地图」，点位仍按真实坐标投影
+- 地图与路线全部来自高德 JS API；加载失败会明确提示，不生成虚构地图或路线数据
+- 图片自动压缩后存入 Supabase Storage 的私有 bucket `trip-images`，由服务端按房间成员鉴权后代理读取
 - 天气来自 Open-Meteo；地点搜索来自 Nominatim；两者不可用时均有降级提示
 - CSP、输入长度/枚举校验、凭证 MIME 校验、鉴权与房间成员校验
 
@@ -126,7 +132,7 @@ data/db.json              运行时数据（自动生成）
 1. 首次进入先输入昵称，点击「先看示例」可直接体验完整大理行程。
 2. 新建旅程时勾选「让同行生成完整攻略初稿」，会自动创建每日点位、公共行李、证件清单和预算。
 3. 把邀请链接发给朋友，大家同时打开即可看到彼此的光标级修改反馈（通过实时 toast 和在线头像）。
-4. 每天出发前在「行前准备」看天气、穿搭和打卡点，在「每日行程」一键优化路线。
+4. 每天出发前在「行前准备」看天气与穿搭，在「每日行程」查看高德真实路线，在「旅拍」手动记录打卡点和照片。
 5. 旅途中每笔消费随手记，最后在「AA 账单」复制结算文案即可收钱。
 
 ---

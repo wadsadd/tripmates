@@ -10,6 +10,28 @@ const path = require('path');
 const crypto = require('crypto');
 const { URL } = require('url');
 
+function loadDotEnv() {
+  try {
+    const file = path.join(__dirname, '.env');
+    if (!fs.existsSync(file)) return;
+    for (const raw of fs.readFileSync(file, 'utf8').split(/\r?\n/)) {
+      const line = raw.trim();
+      if (!line || line.startsWith('#')) continue;
+      const idx = line.indexOf('=');
+      if (idx < 1) continue;
+      const key = line.slice(0, idx).trim();
+      let value = line.slice(idx + 1).trim();
+      if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
+        value = value.slice(1, -1);
+      }
+      if (!process.env[key]) process.env[key] = value;
+    }
+  } catch (err) {
+    console.warn('[env] load failed:', err.message);
+  }
+}
+loadDotEnv();
+
 let DESTINATIONS = [];
 try {
   DESTINATIONS = require('./shared/destinations.js');
@@ -36,6 +58,9 @@ const SUPABASE_URL = String(process.env.SUPABASE_URL || '').replace(/\/$/, '');
 const SUPABASE_KEY = String(process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_KEY || '');
 const SUPABASE_TABLE = process.env.SUPABASE_TABLE || 'tripmates_state';
 const SUPABASE_STATE_ID = process.env.SUPABASE_STATE_ID || 'main';
+const AMAP_JS_KEY = process.env.AMAP_JS_KEY || '';
+const AMAP_SECURITY_CODE = process.env.AMAP_SECURITY_CODE || '';
+const SUPABASE_STORAGE_BUCKET = process.env.SUPABASE_STORAGE_BUCKET || 'trip-images';
 const REMOTE_DB = !!(SUPABASE_URL && SUPABASE_KEY);
 if (SUPABASE_URL && !SUPABASE_KEY) console.warn('[db] SUPABASE_URL 已配置但缺少 SUPABASE_SERVICE_ROLE_KEY，继续使用本地文件');
 if (!SUPABASE_URL && SUPABASE_KEY) console.warn('[db] SUPABASE_SERVICE_ROLE_KEY 已配置但缺少 SUPABASE_URL，继续使用本地文件');
@@ -146,6 +171,7 @@ function loadDb() {
         console.warn('[db] main file unavailable, recovered from:', file);
         try { fs.copyFileSync(file, DB_FILE); } catch (_) {}
       }
+      Object.values(db.rooms).forEach(ensureRoomFeatures);
       console.log('[db] loaded:', file, 'rooms=' + Object.keys(db.rooms).length);
       return;
     } catch (err) {
@@ -290,6 +316,15 @@ function queueRemoteSave(snapshot) {
   return remoteSaveChain;
 }
 
+function ensureRoomFeatures(room) {
+  if (!room) return room;
+  if (!Array.isArray(room.checkins)) room.checkins = [];
+  if (!room.photos || typeof room.photos !== 'object') room.photos = { inspiration: [], results: [] };
+  if (!Array.isArray(room.photos.inspiration)) room.photos.inspiration = [];
+  if (!Array.isArray(room.photos.results)) room.photos.results = [];
+  return room;
+}
+
 function publicUser(user) {
   if (!user) return { id: 'unknown', name: '旅伴', color: '#5B8DEF' };
   return { id: user.id, name: user.name, color: user.color };
@@ -351,7 +386,14 @@ function newActivity(input = {}, createdBy = 'system') {
     duration: number(input.duration, 10, 720, 90),
     lat: number(input.lat, -90, 90, 0) || null,
     lng: number(input.lng, -180, 180, 0) || null,
+    coordinateSystem: 'GCJ-02',
+    amapPoiId: text(input.amapPoiId, 80, ''),
+    city: text(input.city, 40, ''),
+    adcode: text(input.adcode, 12, ''),
+    poiType: text(input.poiType, 80, ''),
     address: text(input.address, 160, ''),
+    photo: text(input.photo, 240, ''),
+    photoPalette: Array.isArray(input.photoPalette) ? input.photoPalette.slice(0, 6).map((c) => /^#[0-9a-fA-F]{6}$/.test(c) ? c : '').filter(Boolean) : [],
     cost: number(input.cost, 0, 1000000, 0),
     ticket: number(input.ticket, 0, 1000000, 0),
     reservation: text(input.reservation, 120, ''),
@@ -440,6 +482,8 @@ function makeRoom({ owner, title, destination, destinationId, startDate, endDate
     luggage: { shared: [], personal: {} },
     expenses: [],
     prep: defaultPrep(destination),
+    checkins: [],
+    photos: { inspiration: [], results: [] },
     logs: []
   };
   for (let i = 0; i < count; i++) room.days.push(newDay(isoAddDays(start, i), i));
@@ -800,6 +844,7 @@ async function initDatabase() {
     const remote = await remoteLoadDb();
     if (remote) {
       db = normalizeDb(remote);
+      Object.values(db.rooms).forEach(ensureRoomFeatures);
       console.log('[db] loaded from Supabase, rooms=' + Object.keys(db.rooms).length);
       try { fs.writeFileSync(DB_FILE, JSON.stringify(db), { encoding: 'utf8', mode: 0o600 }); } catch (_) {}
     } else {
@@ -963,9 +1008,17 @@ function findActivity(day, id) {
 function validateReceipt(receipt) {
   if (!receipt) return '';
   const s = String(receipt);
+  if (/^rooms\/[a-zA-Z0-9_-]+\/receipt\/[a-zA-Z0-9_-]+\.(jpg|jpeg|png|webp)$/i.test(s)) return s;
   if (!/^data:image\/(png|jpe?g|webp);base64,[A-Za-z0-9+/=]+$/.test(s)) throw new OpError('凭证格式不支持');
   if (s.length > 2_400_000) throw new OpError('凭证图片过大，请压缩后重试');
   return s;
+}
+
+function validRoomImagePath(roomId, value) {
+  const p = text(value, 240, '');
+  if (!p) return '';
+  if (!p.startsWith('rooms/' + roomId + '/')) return '';
+  return /^[a-zA-Z0-9_\/-]+\.(jpg|jpeg|png|webp)$/i.test(p) ? p : '';
 }
 
 function applyOps(room, user, ops) {
@@ -1023,7 +1076,7 @@ function applyOps(room, user, ops) {
       case 'day.update': {
         const day = findDay(room, p.dayId);
         for (const key of ['title', 'theme', 'notes']) if (p[key] !== undefined) day[key] = text(p[key], key === 'notes' ? 1000 : 100);
-        if (p.transportMode !== undefined) day.transportMode = ['walk', 'transit', 'bus', 'taxi', 'drive', 'train'].includes(p.transportMode) ? p.transportMode : day.transportMode;
+        if (p.transportMode !== undefined) day.transportMode = ['walk', 'transit', 'bus', 'taxi', 'drive', 'train', 'ride'].includes(p.transportMode) ? p.transportMode : day.transportMode;
         if (Array.isArray(p.warnings)) day.warnings = p.warnings.slice(0, 10).map((w) => text(w, 180)).filter(Boolean);
         if (p.date !== undefined) day.date = safeDate(p.date, day.date);
         notes.push('更新了每日安排');
@@ -1058,6 +1111,13 @@ function applyOps(room, user, ops) {
         if (f.lat !== undefined) act.lat = number(f.lat, -90, 90, act.lat);
         if (f.lng !== undefined) act.lng = number(f.lng, -180, 180, act.lng);
         if (f.address !== undefined) act.address = text(f.address, 160);
+        if (f.amapPoiId !== undefined) act.amapPoiId = text(f.amapPoiId, 80);
+        if (f.city !== undefined) act.city = text(f.city, 40);
+        if (f.adcode !== undefined) act.adcode = text(f.adcode, 12);
+        if (f.poiType !== undefined) act.poiType = text(f.poiType, 80);
+        if (f.coordinateSystem !== undefined) act.coordinateSystem = 'GCJ-02';
+        if (f.photo !== undefined) act.photo = validRoomImagePath(room.id, f.photo);
+        if (Array.isArray(f.photoPalette)) act.photoPalette = f.photoPalette.slice(0, 6).map((c) => /^#[0-9a-fA-F]{6}$/.test(c) ? c : '').filter(Boolean);
         if (f.cost !== undefined) act.cost = number(f.cost, 0, 1000000, act.cost);
         if (f.ticket !== undefined) act.ticket = number(f.ticket, 0, 1000000, act.ticket);
         if (f.reservation !== undefined) act.reservation = text(f.reservation, 120);
@@ -1290,6 +1350,117 @@ function applyOps(room, user, ops) {
         notes.push('更新了目的地贴士');
         break;
       }
+      case 'checkin.add': {
+        const title = text(p.title || p.name, 80, '');
+        if (!title) throw new OpError('请填写打卡点名称');
+        const item = {
+          id: uid(8), title,
+          lat: number(p.lat, -90, 90, 0) || null,
+          lng: number(p.lng, -180, 180, 0) || null,
+          coordinateSystem: 'GCJ-02',
+          amapPoiId: text(p.amapPoiId, 80, ''),
+          city: text(p.city, 40, ''),
+          adcode: text(p.adcode, 12, ''),
+          address: text(p.address, 160, ''),
+          note: text(p.note, 500, ''),
+          photo: validRoomImagePath(room.id, p.photo),
+          done: !!p.done,
+          createdBy: user.id,
+          createdByName: user.name,
+          createdAt: nowISO(),
+          completedAt: p.done ? nowISO() : null
+        };
+        room.checkins.unshift(item);
+        notes.push('新增了打卡点「' + title + '」');
+        break;
+      }
+      case 'checkin.update': {
+        const item = room.checkins.find((c) => c.id === p.checkinId);
+        if (!item) throw new OpError('找不到这个打卡点');
+        const f = p.fields || {};
+        if (f.done !== undefined) {
+          item.done = !!f.done;
+          item.completedAt = item.done ? nowISO() : null;
+        }
+        if (f.title !== undefined) item.title = text(f.title, 80, item.title);
+        if (f.note !== undefined) item.note = text(f.note, 500);
+        if (f.photo !== undefined) item.photo = validRoomImagePath(room.id, f.photo);
+        if (f.lat !== undefined) item.lat = number(f.lat, -90, 90, item.lat);
+        if (f.lng !== undefined) item.lng = number(f.lng, -180, 180, item.lng);
+        if (f.address !== undefined) item.address = text(f.address, 160);
+        if (f.amapPoiId !== undefined) item.amapPoiId = text(f.amapPoiId, 80);
+        if (f.city !== undefined) item.city = text(f.city, 40);
+        if (f.adcode !== undefined) item.adcode = text(f.adcode, 12);
+        notes.push(item.done ? '完成打卡「' + item.title + '」' : '更新了打卡点「' + item.title + '」');
+        break;
+      }
+      case 'checkin.delete': {
+        const item = room.checkins.find((c) => c.id === p.checkinId);
+        if (!item) throw new OpError('找不到这个打卡点');
+        if (item.createdBy !== user.id && room.ownerId !== user.id) throw new OpError('只有创建者或房主可以删除', 403);
+        room.checkins = room.checkins.filter((c) => c.id !== p.checkinId);
+        notes.push('删除了打卡点「' + item.title + '」');
+        break;
+      }
+      case 'photo.add': {
+        const library = p.library === 'inspiration' ? 'inspiration' : p.library === 'results' ? 'results' : '';
+        if (!library) throw new OpError('请选择灵感库或成片库');
+        const path = validRoomImagePath(room.id, p.path);
+        if (!path) throw new OpError('图片存储路径无效');
+        const post = {
+          id: uid(8), library, path,
+          caption: text(p.caption, 300, ''),
+          palette: Array.isArray(p.palette) ? p.palette.slice(0, 6).map((c) => /^#[0-9a-fA-F]{6}$/.test(c) ? c : '').filter(Boolean) : [],
+          userId: user.id, userName: user.name, userColor: user.color,
+          likes: [], comments: [], createdAt: nowISO()
+        };
+        room.photos[library].unshift(post);
+        notes.push(library === 'inspiration' ? '上传了一张拍照灵感' : '上传了一张旅行成片');
+        break;
+      }
+      case 'photo.delete': {
+        const library = p.library === 'inspiration' ? 'inspiration' : p.library === 'results' ? 'results' : '';
+        const list = room.photos[library] || [];
+        const post = list.find((x) => x.id === p.photoId);
+        if (!post) throw new OpError('找不到这张图片');
+        if (post.userId !== user.id && room.ownerId !== user.id) throw new OpError('只有上传者或房主可以删除', 403);
+        room.photos[library] = list.filter((x) => x.id !== p.photoId);
+        notes.push('删除了一张旅拍图片');
+        break;
+      }
+      case 'photo.like': {
+        const library = p.library === 'inspiration' ? 'inspiration' : p.library === 'results' ? 'results' : '';
+        const post = (room.photos[library] || []).find((x) => x.id === p.photoId);
+        if (!post) throw new OpError('找不到这张图片');
+        post.likes = Array.isArray(post.likes) ? post.likes : [];
+        const idx = post.likes.indexOf(user.id);
+        if (idx >= 0) post.likes.splice(idx, 1);
+        else post.likes.push(user.id);
+        notes.push(idx >= 0 ? '取消点赞了一张图片' : '点赞了一张图片');
+        break;
+      }
+      case 'photo.comment.add': {
+        const library = p.library === 'inspiration' ? 'inspiration' : p.library === 'results' ? 'results' : '';
+        const post = (room.photos[library] || []).find((x) => x.id === p.photoId);
+        if (!post) throw new OpError('找不到这张图片');
+        const content = text(p.content, 300, '');
+        if (!content) throw new OpError('评论不能为空');
+        post.comments = Array.isArray(post.comments) ? post.comments : [];
+        post.comments.push({ id: uid(6), userId: user.id, userName: user.name, content, createdAt: nowISO() });
+        notes.push('评论了一张旅拍图片');
+        break;
+      }
+      case 'photo.comment.delete': {
+        const library = p.library === 'inspiration' ? 'inspiration' : p.library === 'results' ? 'results' : '';
+        const post = (room.photos[library] || []).find((x) => x.id === p.photoId);
+        if (!post) throw new OpError('找不到这张图片');
+        const comment = (post.comments || []).find((c) => c.id === p.commentId);
+        if (!comment) throw new OpError('找不到这条评论');
+        if (comment.userId !== user.id && room.ownerId !== user.id) throw new OpError('只有评论人或房主可以删除', 403);
+        post.comments = post.comments.filter((c) => c.id !== p.commentId);
+        notes.push('删除了一条评论');
+        break;
+      }
       default:
         throw new OpError('未知操作：' + op.type);
     }
@@ -1456,10 +1627,12 @@ function serveFile(res, file) {
   if (ext === '.html') {
     headers['Content-Security-Policy'] = [
       "default-src 'self'",
-      "script-src 'self' 'unsafe-inline'",
-      "style-src 'self' 'unsafe-inline'",
-      "img-src 'self' data: blob: https://tile.openstreetmap.org https://*.tile.openstreetmap.org https://*.basemaps.cartocdn.com",
-      "connect-src 'self'",
+      "script-src 'self' 'unsafe-inline' https://webapi.amap.com https://*.amap.com",
+      "style-src 'self' 'unsafe-inline' https://*.amap.com",
+      "img-src 'self' data: blob: https://*.amap.com https://*.autonavi.com https://tile.openstreetmap.org https://*.tile.openstreetmap.org https://*.basemaps.cartocdn.com",
+      "connect-src 'self' https://*.amap.com https://*.autonavi.com https://api.open-meteo.com",
+      "worker-src 'self' blob:",
+      "frame-src https://*.amap.com",
       "font-src 'self' data:",
       "object-src 'none'",
       "base-uri 'self'"
@@ -1595,6 +1768,153 @@ async function reverseGeocode(lat, lng) {
   }
 }
 
+
+async function recordMedia(roomId, pathname, kind, user) {
+  if (!REMOTE_DB) return;
+  try {
+    const res = await fetch(SUPABASE_URL + '/rest/v1/trip_media', {
+      method: 'POST',
+      headers: {
+        apikey: SUPABASE_KEY,
+        Authorization: 'Bearer ' + SUPABASE_KEY,
+        'Content-Type': 'application/json',
+        Prefer: 'resolution=merge-duplicates,return=minimal'
+      },
+      body: JSON.stringify([{ path: pathname, room_id: roomId, kind, uploaded_by: user.id }])
+    });
+    if (!res.ok) console.error('[storage] trip_media insert failed:', res.status, (await res.text()).slice(0, 120));
+  } catch (err) {
+    console.error('[storage] trip_media insert failed:', err.message);
+  }
+}
+
+async function forgetMedia(pathname) {
+  if (!REMOTE_DB) return;
+  try {
+    await fetch(SUPABASE_URL + '/rest/v1/trip_media?path=eq.' + encodeURIComponent(pathname), {
+      method: 'DELETE',
+      headers: { apikey: SUPABASE_KEY, Authorization: 'Bearer ' + SUPABASE_KEY }
+    });
+  } catch (_) {}
+}
+
+function decodeImageDataUrl(dataUrl) {
+  const raw = String(dataUrl || '');
+  const m = /^data:image\/(jpeg|jpg|png|webp);base64,([A-Za-z0-9+/=]+)$/.exec(raw);
+  if (!m) throw new OpError('图片格式仅支持 JPG / PNG / WebP');
+  const buffer = Buffer.from(m[2], 'base64');
+  if (buffer.length > 3.5 * 1024 * 1024) throw new OpError('图片超过 3.5MB，请压缩后重试');
+  return { buffer, ext: m[1] === 'jpeg' ? 'jpg' : m[1], mime: 'image/' + m[1] };
+}
+
+async function supabaseStorageUpload(pathname, buffer, mime) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 20000);
+  try {
+    const res = await fetch(SUPABASE_URL + '/storage/v1/object/' + SUPABASE_STORAGE_BUCKET + '/' + pathname, {
+      method: 'POST',
+      signal: controller.signal,
+      headers: {
+        apikey: SUPABASE_KEY,
+        Authorization: 'Bearer ' + SUPABASE_KEY,
+        'Content-Type': mime,
+        'x-upsert': 'false'
+      },
+      body: buffer
+    });
+    if (!res.ok) throw new Error('Storage ' + res.status + ': ' + (await res.text()).slice(0, 160));
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function supabaseStorageGet(pathname) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 20000);
+  try {
+    const res = await fetch(SUPABASE_URL + '/storage/v1/object/' + SUPABASE_STORAGE_BUCKET + '/' + pathname, {
+      signal: controller.signal,
+      headers: { apikey: SUPABASE_KEY, Authorization: 'Bearer ' + SUPABASE_KEY }
+    });
+    if (!res.ok) throw new Error('Storage ' + res.status);
+    return { buffer: Buffer.from(await res.arrayBuffer()), mime: res.headers.get('content-type') || 'image/jpeg' };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function supabaseStorageDelete(pathname) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15000);
+  try {
+    const res = await fetch(SUPABASE_URL + '/storage/v1/object/' + SUPABASE_STORAGE_BUCKET + '/' + pathname, {
+      method: 'DELETE',
+      signal: controller.signal,
+      headers: { apikey: SUPABASE_KEY, Authorization: 'Bearer ' + SUPABASE_KEY }
+    });
+    if (!res.ok && res.status !== 404) throw new Error('Storage ' + res.status);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function localUploadFile(pathname) {
+  return path.join(DATA_DIR, 'uploads', pathname);
+}
+
+async function uploadRoomImage(room, kind, dataUrl, user) {
+  if (!REMOTE_DB && process.env.REQUIRE_SUPABASE_STORAGE === '1') throw new OpError('生产环境要求配置 Supabase Storage');
+  const allowed = ['activity', 'checkin', 'inspiration', 'results', 'receipt'];
+  if (!allowed.includes(kind)) throw new OpError('未知图片类型');
+  const { buffer, ext, mime } = decodeImageDataUrl(dataUrl);
+  const pathname = 'rooms/' + room.id + '/' + kind + '/' + uid(10) + '.' + ext;
+  if (REMOTE_DB) {
+    await supabaseStorageUpload(pathname, buffer, mime);
+  } else {
+    // 本地开发后备；生产环境配置 Supabase 后自动使用 Storage。
+    const target = localUploadFile(pathname);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, buffer);
+  }
+  await recordMedia(room.id, pathname, kind, user || { id: 'unknown' });
+  return { path: pathname, size: buffer.length, storage: REMOTE_DB ? 'supabase' : 'local' };
+}
+
+async function fetchPointWeather(lat, lng, date) {
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(new Date());
+  const maxDate = isoAddDays(today, 15);
+  if (!safeDate(date, '') || date < today || date > maxDate) {
+    return { available: false, reason: '该日期暂不在未来 15 天精确预报范围内' };
+  }
+  const api = 'https://api.open-meteo.com/v1/forecast?latitude=' + encodeURIComponent(lat) + '&longitude=' + encodeURIComponent(lng) +
+    '&daily=weather_code,temperature_2m_max,temperature_2m_min,apparent_temperature_max,apparent_temperature_min,precipitation_probability_max,wind_speed_10m_max,uv_index_max&timezone=auto&start_date=' + date + '&end_date=' + date;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  try {
+    const res = await fetch(api, { signal: controller.signal, headers: { 'User-Agent': 'TripMates/1.0' } });
+    if (!res.ok) throw new Error('weather ' + res.status);
+    const j = await res.json();
+    const d = j.daily || {};
+    const code = d.weather_code?.[0] ?? 0;
+    return {
+      available: true, date, source: 'open-meteo', provider: 'Open-Meteo',
+      code, text: WMO[code]?.[0] || '多云', icon: WMO[code]?.[1] || '⛅',
+      tempMax: Math.round(d.temperature_2m_max?.[0] ?? 0),
+      tempMin: Math.round(d.temperature_2m_min?.[0] ?? 0),
+      apparentMax: Math.round(d.apparent_temperature_max?.[0] ?? 0),
+      apparentMin: Math.round(d.apparent_temperature_min?.[0] ?? 0),
+      precip: Math.round(d.precipitation_probability_max?.[0] ?? 0),
+      wind: Math.round(d.wind_speed_10m_max?.[0] ?? 0),
+      uv: Math.round((d.uv_index_max?.[0] ?? 0) * 10) / 10,
+      lat: Number(lat), lng: Number(lng)
+    };
+  } catch (err) {
+    return { available: false, reason: '精确天气服务暂不可用，请稍后重试' };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /* ------------------------------------------------------------------ */
 /* 路由                                                                */
 /* ------------------------------------------------------------------ */
@@ -1651,6 +1971,15 @@ const server = http.createServer(async (req, res) => {
       }
       await saveDb();
       return sendJson(res, 200, { user: publicUser(user) });
+    }
+
+
+    if (pathname === '/api/config') {
+      return sendJson(res, 200, {
+        amapKey: AMAP_JS_KEY,
+        amapSecurityCode: AMAP_SECURITY_CODE,
+        storage: REMOTE_DB ? 'supabase' : 'local'
+      });
     }
 
     if (pathname === '/api/destinations') {
@@ -1894,6 +2223,64 @@ const server = http.createServer(async (req, res) => {
       await saveDb(true);
       broadcast(ctx.room.id, 'room', { room: publicRoom(ctx.room, ctx.user.id), reason: 'transfer' });
       return sendJson(res, 200, { ok: true });
+    }
+
+
+    const imageMatch = pathname.match(/^\/api\/rooms\/([a-zA-Z0-9_-]+)\/images$/);
+    if (imageMatch) {
+      const ctx = roomFor(req, res, imageMatch[1]);
+      if (!ctx) return;
+      if (req.method === 'POST') {
+        if (ctx.room.archived) return sendError(res, 403, '旅程已归档，恢复后才能上传图片');
+        const body = await readBody(req, 5 * 1024 * 1024);
+        const kind = String(body.kind || 'activity');
+        const uploaded = await uploadRoomImage(ctx.room, kind, body.dataUrl, ctx.user);
+        const token = getToken(req);
+        return sendJson(res, 200, {
+          ...uploaded,
+          url: '/api/rooms/' + ctx.room.id + '/images?path=' + encodeURIComponent(uploaded.path) + '&token=' + encodeURIComponent(token)
+        });
+      }
+      if (req.method === 'GET') {
+        const pathnameValue = validRoomImagePath(ctx.room.id, url.searchParams.get('path'));
+        if (!pathnameValue) return sendError(res, 400, '图片路径无效');
+        try {
+          if (REMOTE_DB) {
+            const obj = await supabaseStorageGet(pathnameValue);
+            res.writeHead(200, { 'Content-Type': obj.mime, 'Cache-Control': 'private, max-age=3600' });
+            return res.end(obj.buffer);
+          }
+          const file = localUploadFile(pathnameValue);
+          if (!fs.existsSync(file)) return sendError(res, 404, '图片不存在');
+          res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'private, max-age=3600' });
+          return fs.createReadStream(file).pipe(res);
+        } catch (err) {
+          return sendError(res, 404, '图片读取失败');
+        }
+      }
+      if (req.method === 'DELETE') {
+        if (ctx.room.archived) return sendError(res, 403, '旅程已归档，恢复后才能删除图片');
+        const pathnameValue = validRoomImagePath(ctx.room.id, url.searchParams.get('path'));
+        if (!pathnameValue) return sendError(res, 400, '图片路径无效');
+        try {
+          if (REMOTE_DB) await supabaseStorageDelete(pathnameValue);
+          else { const f = localUploadFile(pathnameValue); if (fs.existsSync(f)) fs.unlinkSync(f); }
+          await forgetMedia(pathnameValue);
+        } catch (err) {
+          console.error('[storage] delete failed:', err.message);
+        }
+        return sendJson(res, 200, { ok: true });
+      }
+      return sendError(res, 405, '不支持的请求方式');
+    }
+
+    if (pathname === '/api/point-weather') {
+      if (!rateLimit(req, 'point-weather', 60)) return sendError(res, 429, '查询太频繁，请稍后再试');
+      const lat = Number(url.searchParams.get('lat'));
+      const lng = Number(url.searchParams.get('lng'));
+      const date = safeDate(url.searchParams.get('date'), '');
+      if (!Number.isFinite(lat) || !Number.isFinite(lng) || !date) return sendError(res, 400, '缺少点位坐标或日期');
+      return sendJson(res, 200, await fetchPointWeather(lat, lng, date));
     }
 
     if (pathname === '/api/weather') {

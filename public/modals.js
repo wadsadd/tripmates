@@ -3,15 +3,15 @@
    ============================================================ */
 import {
   S, DESTINATIONS, esc, ic, money, pct, fmtDate, weekday, dateRange, tripDays, addDays, todayStr,
-  avatar, memberOf, isOwner, getDestination, sceneSvg, sceneForDestination, toast, openModal, closeModal,
+  avatar, memberOf, isOwner, getDestination, sceneSvg, sceneForDestination, toast, openModal, closeModal, timeAgo,
   modalShell, showConfirm, copyText, TYPE_META, EXPENSE_CATS, LUGGAGE_TEMPLATES, CATEGORIES,
-  expenseShares, expenseStats, settlementOf, diffDays, safeColor, AVATAR_COLORS, api
+  expenseShares, expenseStats, settlementOf, diffDays, safeColor, AVATAR_COLORS, api, imageUrl, compressImageFile, extractPalette, uploadRoomImage
 } from './core.js';
 import {
   sendOps, createRoom, joinByCode, joinDemo, duplicateRoom, archiveRoom, leaveRoom,
   removeMember, transferOwner, deleteRoom, updateProfile, startSession, loadRooms
 } from './actions.js';
-import { TripMap } from './map.js';
+import { TripMap, amapSearchPOI, resolveMode } from './map.js';
 
 const field = (label, html, hint = '') => `<div class="field"><label>${label}</label>${html}${hint ? `<span class="hint">${hint}</span>` : ''}</div>`;
 
@@ -374,7 +374,7 @@ export function openDaySettings(dayId = S.dayId) {
     <div class="field"><label>当天主题</label><input class="input" name="theme" value="${esc(day.theme || '')}" maxlength="100" placeholder="例如：环海骑行 · 看日落"></div></div>
     <div class="field"><label>当天标题</label><input class="input" name="title" value="${esc(day.title || '')}" maxlength="100" placeholder="第 ${idx + 1} 天"></div>
     <div class="field"><label>主要交通方式</label><select class="select" name="transportMode">
-      ${Object.entries({ walk: '步行', transit: '地铁 / 公交', bus: '公交', taxi: '打车', drive: '自驾', train: '高铁' }).map(([k, v]) => `<option value="${k}" ${day.transportMode === k ? 'selected' : ''}>${v}</option>`).join('')}
+      ${Object.entries({ walk: '步行', transit: '公交 / 地铁', drive: '打车 / 驾车', ride: '骑行' }).map(([k, v]) => `<option value="${k}" ${resolveMode(day.transportMode) === k ? 'selected' : ''}>${v}</option>`).join('')}
     </select><span class="hint">会影响地图路线的时间与费用估算，之后也可以在地图上随时切换。</span></div>
     <div class="field"><label>当天备注</label><textarea class="textarea" name="notes" maxlength="1000" placeholder="预约时间、门票、闭馆时间、集合点…">${esc(day.notes || '')}</textarea></div>
     <div class="field"><label>避坑提醒（每行一条）</label><textarea class="textarea" name="warnings" maxlength="2000" style="min-height:70px" placeholder="例如：索道下午可能停运&#10;不要买路边黄牛票">${esc((day.warnings || []).join('\n'))}</textarea></div>
@@ -400,35 +400,82 @@ function nextTime(day) {
   return `${String(Math.floor(min / 60)).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`;
 }
 
+function weatherOutfit(w) {
+  if (!w?.available) return null;
+  const max = Number(w.tempMax) || 0;
+  const min = Number(w.tempMin) || 0;
+  const layers = [];
+  if (max >= 28) layers.push('轻薄透气短袖 / 速干衣', '防晒外套', '遮阳帽 + 墨镜');
+  else if (max >= 20) layers.push('纯棉 T 恤 / 薄衬衫', '早晚薄外套', '舒适运动鞋');
+  else if (max >= 15) layers.push('长袖打底 / 薄针织', min < 8 ? '早晚加抓绒或薄羽绒' : '薄外套备用', '长裤 + 运动鞋');
+  else if (max >= 10) layers.push('保暖内衣 + 毛衣', '轻薄羽绒 / 冲锋衣', '围巾 + 厚袜');
+  else layers.push('厚羽绒服', '保暖内衣 + 羊毛衫', '手套 + 帽子 + 保暖鞋');
+  if (Number(w.wind) >= 30) layers.push('防风外层');
+  if (Number(w.precip) >= 50) layers.push('雨具 / 防水鞋');
+  if (Number(w.uv) >= 6) layers.push('高倍防晒');
+  return { feels, layers };
+}
+
+function activityWeatherHTML(w, palette = []) {
+  if (!w) return `<div class="point-weather-empty">${ic('cloud')}选择高德点位后，自动获取该坐标的精确天气</div>`;
+  if (!w.available) return `<div class="point-weather-empty">${ic('info')}${esc(w.reason || '该日期暂无精确预报')}</div>`;
+  const outfit = weatherOutfit(w);
+  const colorPalette = Array.isArray(palette) && palette.length ? palette : [];
+  const matchColors = colorPalette.length ? colorPalette.slice(0, 3) : [];
+  return `<div class="point-weather">
+    <div class="pw-main">
+      <span class="pw-icon">${w.icon || '⛅'}</span>
+      <div><b>${w.tempMax}° / ${w.tempMin}°</b><span>${esc(w.text)} · 体感 ${w.apparentMax}° / ${w.apparentMin}°</span></div>
+      <div class="pw-meta"><span>降水 ${w.precip}%</span><span>风速 ${w.wind} km/h</span><span>UV ${w.uv}</span></div>
+    </div>
+    <div class="pw-ai"><b>${ic('sparkles')}AI 穿搭建议</b><span>${outfit.layers.map((x) => esc(x)).join(' · ')}</span></div>
+    <div class="pw-colors">
+      <span>景色主色</span>
+      <div class="color-dots">${colorPalette.length ? colorPalette.map((c) => `<i style="background:${esc(c)}" title="${esc(c)}"></i>`).join('') : '<em>上传景点照片后自动提取</em>'}</div>
+      ${matchColors.length ? `<span class="pw-match">推荐身上出现：${matchColors.map((c) => `<i style="background:${esc(c)}"></i>`).join('')} 的近似色</span>` : ''}
+    </div>
+    <div class="pw-source">${ic('pin')}该点位坐标的 Open-Meteo 精确预报 · ${esc(w.date)}</div>
+  </div>`;
+}
+
 export function openActivity({ dayId = S.dayId, activityId = '', prefill = null } = {}) {
   const room = S.room;
   const day = room?.days.find((d) => d.id === dayId);
   if (!day) return;
   const existing = activityId ? day.activities.find((a) => a.id === activityId) : null;
   const src = existing || prefill || {};
-  const dest = getDestination(room.destinationId);
   const isNew = !existing;
   const lat = src.lat ?? '';
   const lng = src.lng ?? '';
-  const suggestions = (dest?.attractions || []).filter((a) => a.name !== src.title && a.type !== '住宿').slice(0, 8);
   const body = `<form data-form="activity">
     <input type="hidden" name="dayId" value="${esc(day.id)}">
     <input type="hidden" name="activityId" value="${esc(existing?.id || '')}">
     <input type="hidden" name="lat" value="${lat}" id="act-lat">
     <input type="hidden" name="lng" value="${lng}" id="act-lng">
-    <div class="form-row"><div class="field"><label>点位名称 <span class="req">*</span></label><input class="input" name="title" id="act-title" value="${esc(src.title || '')}" maxlength="80" placeholder="想去的地方" required></div>
+    <input type="hidden" name="amapPoiId" value="${esc(src.amapPoiId || '')}" id="act-poi-id">
+    <input type="hidden" name="city" value="${esc(src.city || '')}" id="act-city">
+    <input type="hidden" name="adcode" value="${esc(src.adcode || '')}" id="act-adcode">
+    <input type="hidden" name="poiType" value="${esc(src.poiType || '')}" id="act-poi-type">
+    <input type="hidden" name="photo" value="${esc(src.photo || '')}" id="act-photo">
+    <input type="hidden" name="photoPalette" value="${esc((src.photoPalette || []).join(','))}" id="act-palette">
+    <div class="form-row"><div class="field"><label>点位名称 <span class="req">*</span></label><input class="input" name="title" id="act-title" value="${esc(src.title || '')}" maxlength="80" placeholder="搜索高德 POI 或输入地点" required></div>
     <div class="field"><label>类型</label><select class="select" name="type">${Object.keys(TYPE_META).map((t) => `<option ${src.type === t ? 'selected' : ''}>${t}</option>`).join('')}</select></div></div>
     <div class="form-row-3"><div class="field"><label>到达时间</label><input class="input" type="time" name="time" value="${esc(src.time || nextTime(day))}" required></div>
     <div class="field"><label>停留（分钟）</label><input class="input" type="number" name="duration" value="${Number(src.duration) || 90}" min="10" max="720" step="1"></div>
     <div class="field"><label>预计消费（元）</label><input class="input" type="number" name="cost" value="${Number(src.cost) || 0}" min="0" step="1"></div></div>
-    <div class="field"><label>地址 / 位置</label><div style="display:flex;gap:7px"><input class="input" name="address" id="act-address" value="${esc(src.address || '')}" maxlength="160" placeholder="可以只填大概位置"><button type="button" class="btn btn-ghost btn-sm" id="act-map-pick">${ic('pin')}地图选点</button></div><span class="hint" id="act-coord">${lat && lng ? `已定位：${Number(lat).toFixed(4)}, ${Number(lng).toFixed(4)}` : '没有坐标的点位不会出现在地图和路线里，可以搜索或点地图选点。'}</span></div>
-    <div class="field"><label>搜索真实地点</label><div style="display:flex;gap:7px"><input class="input" id="act-search-input" placeholder="例如：大理古城南门、洱海生态廊道" autocomplete="off"><button type="button" class="btn btn-soft btn-sm" id="act-search-btn">${ic('search')}搜索</button></div><div id="act-search-results" style="margin-top:7px"></div><div id="act-address-hint" class="hint"></div></div>
-    ${suggestions.length ? `<div class="field"><label>${esc(room.destination)}推荐点位</label><div class="spot-suggest">${suggestions.map((s, i) => `<button type="button" data-quick-spot="${i}">${esc(s.name)}<span>${esc(s.type || '景点')}</span></button>`).join('')}</div></div>` : ''}
+    <div class="field"><label>高德地址 / POI</label><div style="display:flex;gap:7px"><input class="input" name="address" id="act-address" value="${esc(src.address || '')}" maxlength="160" placeholder="搜索后自动填入高德 POI 地址"><button type="button" class="btn btn-ghost btn-sm" id="act-map-pick">${ic('pin')}地图选点</button></div><span class="hint" id="act-coord">${lat && lng ? `高德坐标 GCJ-02：${Number(lat).toFixed(6)}, ${Number(lng).toFixed(6)}` : '必须绑定高德坐标，才会出现在地图和路线中。'}</span></div>
+    <div class="field"><label>搜索高德真实地点</label><div style="display:flex;gap:7px"><input class="input" id="act-search-input" placeholder="例如：大理古城南门、洱海生态廊道" autocomplete="off"><button type="button" class="btn btn-soft btn-sm" id="act-search-btn">${ic('search')}高德搜索</button></div><div id="act-search-results" style="margin-top:7px"></div><div id="act-address-hint" class="hint"></div></div>
     <div class="form-row"><div class="field"><label>预约信息</label><input class="input" name="reservation" value="${esc(src.reservation || '')}" maxlength="120" placeholder="例如：已订 19:00 两人位"></div>
     <div class="field"><label>门票（元）</label><input class="input" type="number" name="ticket" value="${Number(src.ticket) || 0}" min="0" step="1"></div></div>
     <div class="form-row"><div class="field"><label>闭馆 / 开放时间</label><input class="input" name="closed" value="${esc(src.closed || '')}" maxlength="80" placeholder="例如：周一闭馆，17:00 停止入场"></div>
-    <div class="field"><label>避坑提醒</label><input class="input" name="warn" value="${esc(src.warn || '')}" maxlength="300" placeholder="一句就够，导出时会显示"></div></div>
+    <div class="field"><label>避坑提醒</label><input class="input" name="warn" value="${esc(src.warn || '')}" maxlength="300" placeholder="一句就够"></div></div>
     <div class="field"><label>游玩备注</label><textarea class="textarea" name="note" maxlength="500" placeholder="怎么玩、吃什么、拍照机位…">${esc(src.note || '')}</textarea></div>
+    <div class="field"><label>景点图片</label>
+      <div class="point-photo-row"><div class="point-photo-preview" id="act-photo-preview">${src.photo ? `<img src="${esc(imageUrl(src.photo))}" alt="点位图片">` : `<span>${ic('image')}未上传</span>`}</div>
+      <label class="btn btn-ghost btn-sm" style="cursor:pointer">${ic('upload')}上传 / 替换<input type="file" id="act-photo-file" accept="image/*" class="sr-only"></label>
+      <button type="button" class="btn btn-ghost btn-sm" id="act-photo-delete">${ic('trash')}删除图片</button><span class="tiny muted" id="act-photo-status">自动压缩后存入 Supabase Storage</span></div>
+    </div>
+    <div class="field"><label>${ic('cloud')}点位真实天气 & AI 穿搭</label><div id="act-weather">${activityWeatherHTML(null)}</div></div>
     <div class="modal-foot split" style="margin:20px -22px -20px;padding-left:22px;padding-right:22px">
       ${existing ? `<button type="button" class="btn btn-danger" data-action="delete-activity" data-day="${esc(day.id)}" data-id="${esc(existing.id)}">${ic('trash')}删除</button><button type="button" class="btn btn-ghost btn-sm" data-action="move-activity" data-dir="-1" data-day="${esc(day.id)}" data-id="${esc(existing.id)}">${ic('arrow-up')}上移</button><button type="button" class="btn btn-ghost btn-sm" data-action="move-activity" data-dir="1" data-day="${esc(day.id)}" data-id="${esc(existing.id)}">${ic('arrow-down')}下移</button>` : ''}
       <span class="spacer"></span><button type="button" class="btn btn-ghost" data-close>取消</button><button type="submit" class="btn btn-primary">${isNew ? '添加到当天' : '保存点位'}</button>
@@ -439,39 +486,61 @@ export function openActivity({ dayId = S.dayId, activityId = '', prefill = null 
   const results = el.querySelector('#act-search-results');
   const hint = el.querySelector('#act-address-hint');
   const coord = el.querySelector('#act-coord');
-  const setPoint = (p, name) => {
+  const weatherBox = el.querySelector('#act-weather');
+  let palette = Array.isArray(src.photoPalette) ? [...src.photoPalette] : [];
+
+  const refreshWeather = async () => {
+    const la = Number(el.querySelector('#act-lat').value);
+    const ln = Number(el.querySelector('#act-lng').value);
+    if (!Number.isFinite(la) || !Number.isFinite(ln)) {
+      weatherBox.innerHTML = activityWeatherHTML(null);
+      return;
+    }
+    weatherBox.innerHTML = `<div class="point-weather-loading"><span class="loader"></span>正在获取该点位的精确天气…</div>`;
+    try {
+      const w = await api('/api/point-weather?lat=' + la + '&lng=' + ln + '&date=' + encodeURIComponent(day.date));
+      weatherBox.innerHTML = activityWeatherHTML(w, palette);
+    } catch (err) {
+      weatherBox.innerHTML = activityWeatherHTML({ available: false, reason: '天气查询失败' }, palette);
+    }
+  };
+  const setPoint = (p, name, poi = null) => {
     el.querySelector('#act-lat').value = Number(p.lat).toFixed(6);
     el.querySelector('#act-lng').value = Number(p.lng).toFixed(6);
+    el.querySelector('#act-poi-id').value = poi?.id || '';
+    el.querySelector('#act-city').value = poi?.city || '';
+    el.querySelector('#act-adcode').value = poi?.adcode || '';
+    el.querySelector('#act-poi-type').value = poi?.type || '';
     if (name) {
       const titleInput = el.querySelector('#act-title');
       if (!titleInput.value) titleInput.value = name;
     }
     if (p.address) el.querySelector('#act-address').value = p.address;
     if (p.name && !p.address) el.querySelector('#act-address').value = p.name;
-    coord.textContent = `已定位：${Number(p.lat).toFixed(4)}, ${Number(p.lng).toFixed(4)}`;
+    coord.textContent = `高德坐标 GCJ-02：${Number(p.lat).toFixed(4)}, ${Number(p.lng).toFixed(4)}`;
     hint.textContent = '';
     results.innerHTML = '';
+    refreshWeather();
   };
   const doSearch = async () => {
     const q = searchInput.value.trim();
     if (q.length < 2) { hint.textContent = '至少输入两个字再搜索'; return; }
-    results.innerHTML = `<div class="tiny muted" style="padding:6px">正在搜索…</div>`;
+    results.innerHTML = `<div class="tiny muted" style="padding:6px">正在搜索高德 POI…</div>`;
     hint.textContent = '';
     try {
-      const data = await api('/api/geo/search?q=' + encodeURIComponent(q));
-      const list = data.results || [];
+      const list = await amapSearchPOI(q, room.destination);
       if (!list.length) {
-        results.innerHTML = `<div class="tiny muted" style="padding:6px">没有搜到，试试更具体的地名，或直接在地图上点选。</div>`;
+        results.innerHTML = `<div class="tiny muted" style="padding:6px">高德没有搜到，试试更具体的地名，或直接在地图上点选。</div>`;
         return;
       }
-      results.innerHTML = list.map((r, i) => `<button type="button" class="geo-result" data-geo="${i}"><b>${esc(r.name || r.address)}</b><span>${esc(r.address || '')}</span></button>`).join('');
+      results.innerHTML = list.map((r, i) => `<button type="button" class="geo-result" data-geo="${i}"><b>${esc(r.name)}</b><span>${esc(r.address || r.city || '')} · 高德 POI</span></button>`).join('');
       results.querySelectorAll('[data-geo]').forEach((btn) => btn.addEventListener('click', () => {
         const r = list[Number(btn.dataset.geo)];
-        setPoint(r, r.name);
-        toast('位置已填入');
+        setPoint(r, r.name, r);
+        toast('已填入高德 POI 坐标');
       }));
     } catch (err) {
-      hint.textContent = '地点搜索暂时不可用，可以在地图上手动选点。';
+      hint.textContent = '高德 POI 搜索失败：' + err.message;
     }
   };
   el.querySelector('#act-search-btn').addEventListener('click', doSearch);
@@ -479,29 +548,44 @@ export function openActivity({ dayId = S.dayId, activityId = '', prefill = null 
   el.querySelector('#act-map-pick').addEventListener('click', () => {
     const latNow = Number(el.querySelector('#act-lat').value) || room.center?.lat || 30.5;
     const lngNow = Number(el.querySelector('#act-lng').value) || room.center?.lng || 104;
-    openMapPicker({ lat: latNow, lng: lngNow }, (lat, lng) => {
-      el.querySelector('#act-lat').value = lat.toFixed(6);
-      el.querySelector('#act-lng').value = lng.toFixed(6);
-      el.querySelector('#act-address').value = el.querySelector('#act-address').value || `地图选点 ${lat.toFixed(4)}, ${lng.toFixed(4)}`;
-      coord.textContent = `已定位：${lat.toFixed(4)}, ${lng.toFixed(4)}`;
+    openMapPicker({ lat: latNow, lng: lngNow }, (la, ln) => {
+      el.querySelector('#act-lat').value = la.toFixed(6);
+      el.querySelector('#act-lng').value = ln.toFixed(6);
+      el.querySelector('#act-address').value = el.querySelector('#act-address').value || `高德地图选点 ${la.toFixed(4)}, ${ln.toFixed(4)}`;
+      coord.textContent = `高德坐标 GCJ-02：${la.toFixed(4)}, ${ln.toFixed(4)}`;
+      el.querySelector('#act-poi-id').value = '';
       toast('地图位置已选好');
+      refreshWeather();
     });
   });
-  el.querySelectorAll('[data-quick-spot]').forEach((btn) => btn.addEventListener('click', () => {
-    const s = suggestions[Number(btn.dataset.quickSpot)];
-    if (!s) return;
-    const title = el.querySelector('#act-title');
-    if (title) title.value = s.name;
-    const type = el.querySelector('select[name="type"]');
-    if (type) type.value = s.type || '景点';
-    setPoint({ lat: s.lat, lng: s.lng, name: s.name, address: s.address || s.name });
-    if (s.duration) el.querySelector('input[name="duration"]').value = s.duration;
-    if (s.cost) el.querySelector('input[name="cost"]').value = s.cost;
-    if (s.note) el.querySelector('textarea[name="note"]').value = s.note;
-    if (s.warn) el.querySelector('input[name="warn"]').value = s.warn;
-    if (s.ticket) el.querySelector('input[name="ticket"]').value = s.ticket;
-    if (s.time) el.querySelector('input[name="time"]').value = s.time;
-  }));
+  el.querySelector('#act-photo-file').addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const status = el.querySelector('#act-photo-status');
+    status.textContent = '正在压缩并上传…';
+    try {
+      const dataUrl = await compressImageFile(file, 1400, 0.78);
+      palette = await extractPalette(dataUrl, 5);
+      const uploaded = await uploadRoomImage(dataUrl, 'activity');
+      el.querySelector('#act-photo').value = uploaded.path;
+      el.querySelector('#act-palette').value = palette.join(',');
+      el.querySelector('#act-photo-preview').innerHTML = `<img src="${esc(uploaded.url)}" alt="点位图片">`;
+      status.textContent = '已上传到 Supabase Storage';
+      refreshWeather();
+    } catch (err) {
+      status.textContent = '';
+      toast(err.message, 'error');
+    }
+  });
+  el.querySelector('#act-photo-delete').addEventListener('click', () => {
+    el.querySelector('#act-photo').value = '';
+    el.querySelector('#act-palette').value = '';
+    palette = [];
+    el.querySelector('#act-photo-preview').innerHTML = `<span>${ic('image')}未上传</span>`;
+    el.querySelector('#act-photo-status').textContent = '已移除；保存点位后生效';
+    refreshWeather();
+  });
+  refreshWeather();
 }
 
 /* ================================================================== */
@@ -512,81 +596,54 @@ export function openMapPicker(initial, onConfirm) {
   const lat = Number(initial?.lat) || 30.5;
   const lng = Number(initial?.lng) || 104;
   const body = `<div class="map-picker-wrap">
-    <div style="display:flex;gap:7px;margin-bottom:10px"><input class="input" id="picker-search" placeholder="搜索地点，例如：大理古城" autocomplete="off"><button type="button" class="btn btn-soft btn-sm" id="picker-search-btn">${ic('search')}搜索</button></div>
+    <div style="display:flex;gap:7px;margin-bottom:10px"><input class="input" id="picker-search" placeholder="搜索高德地点，例如：大理古城" autocomplete="off"><button type="button" class="btn btn-soft btn-sm" id="picker-search-btn">${ic('search')}高德搜索</button></div>
     <div id="picker-results"></div>
     <div class="map-picker-map" id="picker-map"></div>
-    <div class="map-pick-hint">${ic('info')}点击地图选择位置，拖动和滚轮可以移动、缩放。</div>
+    <div class="map-pick-hint">${ic('info')}点击地图选择位置；坐标为高德 GCJ-02。</div>
     <div class="map-pick-coord" id="pick-coord">${lat.toFixed(5)}, ${lng.toFixed(5)}</div>
   </div>
   <div class="modal-foot" style="margin:16px -22px -20px;padding-left:22px;padding-right:22px"><button type="button" class="btn btn-ghost" data-close>取消</button><button type="button" class="btn btn-primary" id="pick-confirm">${ic('check')}使用这个位置</button></div>`;
-  const el = openModal(modalShell({ title: '在地图上选点', subtitle: '搜索，或直接点地图上的位置。', body, size: 'map-modal', icon: 'map' }), { stack: true });
-  let selected = { lat, lng };
+  const el = openModal(modalShell({ title: '在高德地图上选点', subtitle: '搜索高德 POI，或直接点地图上的位置。', body, size: 'map-modal', icon: 'map' }), { stack: true });
+  let selected = { lat, lng, name: '' };
   const coord = el.querySelector('#pick-coord');
   const map = new TripMap(el.querySelector('#picker-map'), {
     center: { lat, lng }, zoom: 14, points: [{ lat, lng, title: '所选位置' }], pickMode: true,
     onPick: (la, ln) => {
-      selected = { lat: la, lng: ln };
+      selected = { lat: la, lng: ln, name: '' };
       map.setPoints([{ lat: la, lng: ln, title: '所选位置' }]);
-      map.setZoom(14);
       coord.textContent = la.toFixed(5) + ', ' + ln.toFixed(5);
     }
   });
-  setTimeout(() => map.render(), 60);
   const doSearch = async () => {
     const q = el.querySelector('#picker-search').value.trim();
     if (q.length < 2) return;
-    el.querySelector('#picker-results').innerHTML = `<div class="tiny muted" style="padding:4px 0">搜索中…</div>`;
+    el.querySelector('#picker-results').innerHTML = `<div class="tiny muted" style="padding:4px 0">正在搜索高德 POI…</div>`;
     try {
-      const d = await api('/api/geo/search?q=' + encodeURIComponent(q));
-      const list = d.results || [];
-      el.querySelector('#picker-results').innerHTML = list.length ? list.map((r, i) => `<button type="button" class="geo-result" data-geo="${i}"><b>${esc(r.name || r.address)}</b><span>${esc(r.address)}</span></button>`).join('') : '<div class="tiny muted" style="padding:4px 0">没有结果，直接在地图上点选吧。</div>';
+      const list = await amapSearchPOI(q, S.room?.destination || '');
+      el.querySelector('#picker-results').innerHTML = list.length ? list.map((r, i) => `<button type="button" class="geo-result" data-geo="${i}"><b>${esc(r.name)}</b><span>${esc(r.address || r.city || '')} · 高德 POI</span></button>`).join('') : '<div class="tiny muted" style="padding:4px 0">没有结果，直接在地图上点选吧。</div>';
       el.querySelectorAll('#picker-results [data-geo]').forEach((btn) => btn.addEventListener('click', () => {
         const r = list[Number(btn.dataset.geo)];
-        selected = { lat: r.lat, lng: r.lng };
+        selected = { lat: r.lat, lng: r.lng, name: r.name, address: r.address, poi: r };
         map.setCenter(r.lat, r.lng, 15);
         map.setPoints([{ lat: r.lat, lng: r.lng, title: r.name }]);
         coord.textContent = r.lat.toFixed(5) + ', ' + r.lng.toFixed(5);
         el.querySelector('#picker-results').innerHTML = '';
       }));
-    } catch (_) {
-      el.querySelector('#picker-results').innerHTML = '<div class="tiny muted" style="padding:4px 0">搜索暂时不可用，直接点地图选点。</div>';
+    } catch (err) {
+      el.querySelector('#picker-results').innerHTML = `<div class="tiny muted" style="padding:4px 0">高德搜索失败：${esc(err.message)}</div>`;
     }
   };
   el.querySelector('#picker-search-btn').addEventListener('click', doSearch);
   el.querySelector('#picker-search').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); doSearch(); } });
   el.querySelector('#pick-confirm').addEventListener('click', () => {
     closeModal(el);
-    onConfirm?.(selected.lat, selected.lng);
+    onConfirm?.(selected.lat, selected.lng, selected);
   });
 }
 
 /* ================================================================== */
 /* 账单                                                                */
 /* ================================================================== */
-
-function compressImage(file) {
-  return new Promise((resolve, reject) => {
-    if (!file.type.startsWith('image/')) return reject(new Error('请选择图片文件'));
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error('图片读取失败'));
-    reader.onload = () => {
-      const img = new Image();
-      img.onload = () => {
-        const max = 1000;
-        const ratio = Math.min(1, max / Math.max(img.width, img.height));
-        const canvas = document.createElement('canvas');
-        canvas.width = Math.round(img.width * ratio);
-        canvas.height = Math.round(img.height * ratio);
-        const ctx = canvas.getContext('2d');
-        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        resolve(canvas.toDataURL('image/jpeg', 0.72));
-      };
-      img.onerror = () => reject(new Error('图片格式不支持'));
-      img.src = reader.result;
-    };
-    reader.readAsDataURL(file);
-  });
-}
 
 export function openExpense(expenseId = '', prefillDate = '') {
   const room = S.room;
@@ -615,9 +672,9 @@ export function openExpense(expenseId = '', prefillDate = '') {
     <div class="field hidden" id="shares-field"><label>每个人的分摊金额</label><div id="shares-inputs" class="shares-grid"></div><span class="hint">填完后会自动按总额校准比例。</span></div>
     <div class="field"><label>备注</label><textarea class="textarea" name="note" maxlength="300" style="min-height:64px" placeholder="补充说明，例如：含停车费、三人分摊…">${esc(exp?.note || '')}</textarea></div>
     <div class="field"><label>消费凭证（可选）</label>
-      <div style="display:flex;align-items:center;gap:10px"><label class="btn btn-ghost btn-sm" style="cursor:pointer">${ic('image')}上传图片<input type="file" id="exp-receipt-file" accept="image/*" class="sr-only"></label><span class="tiny muted">自动压缩，最大约 1.8MB</span></div>
+      <div style="display:flex;align-items:center;gap:10px"><label class="btn btn-ghost btn-sm" style="cursor:pointer">${ic('image')}上传图片<input type="file" id="exp-receipt-file" accept="image/*" class="sr-only"></label><span class="tiny muted">自动压缩并存入 Supabase Storage</span></div>
       <input type="hidden" name="receipt" id="exp-receipt-data" value="${exp?.receipt || ''}">
-      <div id="exp-receipt-preview">${exp?.receipt ? `<img class="receipt-preview" src="${exp.receipt}" alt="消费凭证">` : ''}</div>
+      <div id="exp-receipt-preview">${exp?.receipt ? `<img class="receipt-preview" src="${esc(imageUrl(exp.receipt))}" alt="消费凭证">` : ''}</div>
     </div>
     <div class="modal-foot" style="margin:20px -22px -20px;padding-left:22px;padding-right:22px"><button type="button" class="btn btn-ghost" data-close>取消</button><button type="submit" class="btn btn-primary">${exp ? '保存修改' : '记入账单'}</button></div>
   </form>`;
@@ -656,9 +713,10 @@ export function openExpense(expenseId = '', prefillDate = '') {
     const file = e.target.files?.[0];
     if (!file) return;
     try {
-      const data = await compressImage(file);
-      el.querySelector('#exp-receipt-data').value = data;
-      el.querySelector('#exp-receipt-preview').innerHTML = `<img class="receipt-preview" src="${data}" alt="消费凭证">`;
+      const data = await compressImageFile(file, 1100, 0.74);
+      const uploaded = await uploadRoomImage(data, 'receipt');
+      el.querySelector('#exp-receipt-data').value = uploaded.path;
+      el.querySelector('#exp-receipt-preview').innerHTML = `<img class="receipt-preview" src="${esc(uploaded.url)}" alt="消费凭证">`;
     } catch (err) { toast(err.message, 'error'); }
   });
   refreshSplit();
@@ -704,14 +762,149 @@ export function openLuggageTemplates(scope = 'shared') {
 /* 打卡点加入行程                                                       */
 /* ================================================================== */
 
-export function openPhotoDay(spot) {
+export function openCheckin(checkinId = '') {
   const room = S.room;
-  if (!room || !spot) return;
-  S.pendingSpot = spot;
-  const body = `<div style="font-size:13px;line-height:1.7;color:var(--ink-2);margin-bottom:14px"><b>${esc(spot.name)}</b><br><span class="tiny muted">${esc(spot.reason || '')}</span></div>
-    <div class="day-pick-list">${room.days.map((d, i) => `<button data-action="add-photo-day" data-day="${esc(d.id)}"><span class="dp-day">D${i + 1}</span><span class="dp-main"><b>${esc(d.title || '第 ' + (i + 1) + ' 天')}</b><small>${fmtDate(d.date)} ${weekday(d.date)} · ${d.activities.length} 个点位</small></span>${ic('plus')}</button>`).join('')}</div>
-    <p class="modal-note" style="margin-top:12px">会以 16:00、停留 60 分钟加入，可在行程里再调整。</p>`;
-  openModal(modalShell({ title: '加入哪一天？', subtitle: '选一个合适的下午去看风景。', body, size: 'narrow', icon: 'camera' }));
+  if (!room) return;
+  const existing = checkinId ? (room.checkins || []).find((c) => c.id === checkinId) : null;
+  const isNew = !existing;
+  const body = `<form data-form="checkin">
+    <input type="hidden" name="checkinId" value="${esc(existing?.id || '')}">
+    <input type="hidden" name="lat" value="${existing?.lat ?? ''}" id="checkin-lat">
+    <input type="hidden" name="lng" value="${existing?.lng ?? ''}" id="checkin-lng">
+    <input type="hidden" name="amapPoiId" value="${esc(existing?.amapPoiId || '')}" id="checkin-poi">
+    <input type="hidden" name="city" value="${esc(existing?.city || '')}" id="checkin-city">
+    <input type="hidden" name="adcode" value="${esc(existing?.adcode || '')}" id="checkin-adcode">
+    <input type="hidden" name="photo" value="${esc(existing?.photo || '')}" id="checkin-photo">
+    <div class="field"><label>打卡点名称 <span class="req">*</span></label><input class="input" name="title" value="${esc(existing?.title || '')}" maxlength="80" placeholder="例如：洱海边的日落" required></div>
+    <div class="field"><label>搜索高德地点（可选）</label><div style="display:flex;gap:7px"><input class="input" id="checkin-search" placeholder="输入高德 POI，例如：双廊古镇" autocomplete="off"><button type="button" class="btn btn-soft btn-sm" id="checkin-search-btn">${ic('search')}搜索</button></div><div id="checkin-results" style="margin-top:7px"></div></div>
+    <div class="field"><label>位置</label><div style="display:flex;gap:7px"><input class="input" name="address" id="checkin-address" value="${esc(existing?.address || '')}" maxlength="160" placeholder="高德 POI 地址"><button type="button" class="btn btn-ghost btn-sm" id="checkin-map-pick">${ic('pin')}地图选点</button></div><span class="hint" id="checkin-coord">${existing?.lat != null ? '高德坐标 GCJ-02：' + Number(existing.lat).toFixed(4) + ', ' + Number(existing.lng).toFixed(4) : '打卡点必须绑定高德坐标'}</span></div>
+    <div class="field"><label>打卡备注</label><textarea class="textarea" name="note" maxlength="500" placeholder="当时的心情、光线、机位、和谁一起…">${esc(existing?.note || '')}</textarea></div>
+    <div class="field"><label>打卡照片</label>
+      <div class="point-photo-row"><div class="point-photo-preview" id="checkin-photo-preview">${existing?.photo ? `<img src="${esc(imageUrl(existing.photo))}" alt="打卡照片">` : `<span>${ic('image')}未上传</span>`}</div><label class="btn btn-ghost btn-sm" style="cursor:pointer">${ic('upload')}上传 / 替换<input type="file" id="checkin-photo-file" accept="image/*" class="sr-only"></label><button type="button" class="btn btn-ghost btn-sm" id="checkin-photo-delete">${ic('trash')}删除图片</button><span class="tiny muted" id="checkin-photo-status">自动压缩，存入 Supabase Storage</span></div>
+    </div>
+    <label class="checkline"><input type="checkbox" name="done" ${existing?.done ? 'checked' : ''}> 已经完成这次打卡</label>
+    <div class="modal-foot split" style="margin:20px -22px -20px;padding-left:22px;padding-right:22px">
+      ${existing && (existing.createdBy === S.user?.id || isOwner(room)) ? `<button type="button" class="btn btn-danger" data-action="checkin-delete" data-id="${esc(existing.id)}">${ic('trash')}删除</button>` : ''}
+      <span class="spacer"></span><button type="button" class="btn btn-ghost" data-close>取消</button><button type="submit" class="btn btn-primary">${isNew ? '创建打卡点' : '保存打卡点'}</button>
+    </div>
+  </form>`;
+  const el = openModal(modalShell({ title: isNew ? '新增自定义打卡点' : '编辑打卡点', subtitle: '手动创建，不提供系统推荐', body, size: 'wide', icon: 'flag' }));
+  const setPoint = (p, poi = null) => {
+    el.querySelector('#checkin-lat').value = Number(p.lat).toFixed(6);
+    el.querySelector('#checkin-lng').value = Number(p.lng).toFixed(6);
+    if (poi) {
+      el.querySelector('#checkin-poi').value = poi.id || '';
+      el.querySelector('#checkin-city').value = poi.city || '';
+      el.querySelector('#checkin-adcode').value = poi.adcode || '';
+    }
+    if (p.name) el.querySelector('#checkin-address').value = p.address || p.name;
+    el.querySelector('#checkin-coord').textContent = `高德坐标 GCJ-02：${Number(p.lat).toFixed(4)}, ${Number(p.lng).toFixed(4)}`;
+  };
+  const search = async () => {
+    const q = el.querySelector('#checkin-search').value.trim();
+    if (q.length < 2) return;
+    el.querySelector('#checkin-results').innerHTML = `<div class="tiny muted" style="padding:4px 0">正在搜索高德 POI…</div>`;
+    try {
+      const list = await amapSearchPOI(q, room.destination);
+      el.querySelector('#checkin-results').innerHTML = list.length ? list.map((r, i) => `<button type="button" class="geo-result" data-geo="${i}"><b>${esc(r.name)}</b><span>${esc(r.address || '')}</span></button>`).join('') : '<div class="tiny muted" style="padding:4px 0">没有结果，直接地图选点。</div>';
+      el.querySelectorAll('#checkin-results [data-geo]').forEach((btn) => btn.addEventListener('click', () => {
+        const r = list[Number(btn.dataset.geo)];
+        setPoint({ lat: r.lat, lng: r.lng, name: r.name, address: r.address }, r);
+        if (!el.querySelector('input[name="title"]').value) el.querySelector('input[name="title"]').value = r.name;
+        el.querySelector('#checkin-results').innerHTML = '';
+      }));
+    } catch (err) {
+      el.querySelector('#checkin-results').innerHTML = `<div class="tiny muted" style="padding:4px 0">高德搜索失败：${esc(err.message)}</div>`;
+    }
+  };
+  el.querySelector('#checkin-search-btn').addEventListener('click', search);
+  el.querySelector('#checkin-search').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); search(); } });
+  el.querySelector('#checkin-map-pick').addEventListener('click', () => {
+    const la = Number(el.querySelector('#checkin-lat').value) || room.center?.lat || 30.5;
+    const ln = Number(el.querySelector('#checkin-lng').value) || room.center?.lng || 104;
+    openMapPicker({ lat: la, lng: ln }, (lat, lng) => setPoint({ lat, lng, address: '高德地图选点' }));
+  });
+  el.querySelector('#checkin-photo-file').addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const status = el.querySelector('#checkin-photo-status');
+    status.textContent = '正在压缩并上传…';
+    try {
+      const dataUrl = await compressImageFile(file, 1400, 0.78);
+      const uploaded = await uploadRoomImage(dataUrl, 'checkin');
+      el.querySelector('#checkin-photo').value = uploaded.path;
+      el.querySelector('#checkin-photo-preview').innerHTML = `<img src="${esc(uploaded.url)}" alt="打卡照片">`;
+      status.textContent = '已上传到 Supabase Storage';
+    } catch (err) {
+      status.textContent = '';
+      toast(err.message, 'error');
+    }
+  });
+  el.querySelector('#checkin-photo-delete').addEventListener('click', () => {
+    el.querySelector('#checkin-photo').value = '';
+    el.querySelector('#checkin-photo-preview').innerHTML = `<span>${ic('image')}未上传</span>`;
+  });
+}
+
+export function openPhotoUpload(library = 'results') {
+  const lib = library === 'inspiration' ? 'inspiration' : 'results';
+  const body = `<form data-form="photo-upload">
+    <input type="hidden" name="library" value="${lib}">
+    <div class="upload-drop" id="photo-drop">
+      <div id="photo-preview" class="upload-preview"><span>${ic('upload')}点击选择照片</span></div>
+      <input type="file" id="photo-file" accept="image/*" class="sr-only">
+    </div>
+    <div class="field" style="margin-top:14px"><label>配文 / 说明</label><textarea class="textarea" name="caption" maxlength="300" placeholder="${lib === 'inspiration' ? '这组姿势适合什么场景？想拍出什么感觉？' : '记录这一张照片背后的故事…'}"></textarea></div>
+    <p class="modal-note">${lib === 'inspiration' ? '灵感库：上传拍照姿势、动作参考图。' : '成片库：上传旅行实拍。'}图片自动压缩，存入 Supabase Storage，仅旅程成员可见。</p>
+    <div class="modal-foot" style="margin:20px -22px -20px;padding-left:22px;padding-right:22px"><button type="button" class="btn btn-ghost" data-close>取消</button><button type="submit" class="btn btn-primary" id="photo-submit" disabled>${ic('upload')}上传到${lib === 'inspiration' ? '灵感库' : '成片库'}</button></div>
+  </form>`;
+  const el = openModal(modalShell({ title: lib === 'inspiration' ? '上传拍照灵感' : '上传旅行成片', subtitle: '仅本旅程成员可见 · 自动压缩', body, size: 'narrow', icon: 'camera' }));
+  let dataUrl = '';
+  el.querySelector('#photo-drop').addEventListener('click', () => el.querySelector('#photo-file').click());
+  el.querySelector('#photo-file').addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      dataUrl = await compressImageFile(file, 1600, 0.8);
+      el.querySelector('#photo-preview').innerHTML = `<img src="${dataUrl}" alt="预览">`;
+      el.querySelector('#photo-submit').disabled = false;
+    } catch (err) { toast(err.message, 'error'); }
+  });
+  el.querySelector('form[data-form="photo-upload"]').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!dataUrl) { toast('先选择一张照片', 'warn'); return; }
+    const btn = el.querySelector('#photo-submit');
+    btn.disabled = true; btn.innerHTML = '<span class="spin"></span>正在上传…';
+    try {
+      const uploaded = await uploadRoomImage(dataUrl, lib);
+      await sendOps([{ type: 'photo.add', payload: { library: lib, path: uploaded.path, caption: el.querySelector('textarea[name="caption"]').value, palette: [] } }], { silent: true });
+      closeModal(el);
+      toast('照片已上传');
+    } catch (err) {
+      btn.disabled = false; btn.innerHTML = '重新上传';
+      toast(err.message, 'error');
+    }
+  });
+}
+
+export function openPhotoDetail(library, photoId) {
+  const room = S.room;
+  const lib = library === 'inspiration' ? 'inspiration' : 'results';
+  const post = (room.photos?.[lib] || []).find((p) => p.id === photoId);
+  if (!post) return;
+  const me = S.user?.id;
+  const liked = (post.likes || []).includes(me);
+  const canDelete = post.userId === me || isOwner(room);
+  const comments = post.comments || [];
+  const body = `<div class="photo-detail">
+    <img class="photo-detail-img" src="${esc(imageUrl(post.path))}" alt="${esc(post.caption || '旅拍')}">
+    <div class="photo-detail-caption">${esc(post.caption || '旅行记录')}</div>
+    <div class="photo-detail-meta">${avatar({ name: post.userName, color: post.userColor }, 'xs')}<span>${esc(post.userName)}</span><span class="dot-sep"></span><span>${timeAgo(post.createdAt)}</span></div>
+    <div class="photo-detail-actions"><button class="btn ${liked ? 'btn-soft' : 'btn-ghost'} btn-sm" data-action="photo-like" data-library="${lib}" data-id="${esc(post.id)}">${ic('heart')}${liked ? '已赞' : '点赞'} ${(post.likes || []).length}</button>${canDelete ? `<button class="btn btn-danger btn-sm" data-action="photo-delete" data-library="${lib}" data-id="${esc(post.id)}">${ic('trash')}删除</button>` : ''}</div>
+    <div class="comment-list">${comments.length ? comments.map((c) => `<div class="comment-row"><span class="comment-user">${esc(c.userName)}</span><span>${esc(c.content)}</span><span class="comment-time">${timeAgo(c.createdAt)}</span></div>`).join('') : '<div class="tiny muted" style="padding:8px 0">还没有评论，来说点什么。</div>'}</div>
+    <form class="comment-form" data-form="photo-comment"><input type="hidden" name="library" value="${lib}"><input type="hidden" name="photoId" value="${esc(post.id)}"><input class="input" name="content" maxlength="300" placeholder="写一条评论…" autocomplete="off"><button class="btn btn-primary btn-sm" type="submit">发送</button></form>
+  </div>`;
+  openModal(modalShell({ title: '旅拍详情', subtitle: '仅旅程成员可见', body, size: 'narrow', icon: 'camera' }), { stack: false });
 }
 
 /* ================================================================== */
@@ -719,7 +912,7 @@ export function openPhotoDay(spot) {
 /* ================================================================== */
 
 export function openReceipt(src, title = '消费凭证') {
-  openModal(modalShell({ title, subtitle: '来自旅伴的记账凭证', body: `<img class="receipt-preview" src="${src}" alt="消费凭证" style="max-height:65vh;object-fit:contain">`, size: 'narrow' }));
+  openModal(modalShell({ title, subtitle: '来自旅伴的记账凭证', body: `<img class="receipt-preview" src="${esc(imageUrl(src))}" alt="消费凭证" style="max-height:65vh;object-fit:contain">`, size: 'narrow' }));
 }
 
 /* ================================================================== */

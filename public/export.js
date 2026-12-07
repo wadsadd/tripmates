@@ -5,7 +5,6 @@ import {
   S, esc, money, fmtDate, weekday, dateRange, tripDays, memberOf, sceneSvg,
   EXPENSE_CATS, CATEGORIES, expenseStats, settlementOf, expenseShares, categoryTotals, toast
 } from './core.js';
-import { TRANSPORT_MODES, routeStats, legEstimate, formatKm, formatMinutes } from './map.js';
 import { weatherFor, fetchWeather } from './actions.js';
 
 function escHtml(s) { return esc(s); }
@@ -21,31 +20,24 @@ function buildPrintHTML(room) {
   const reminders = room.prep?.reminders || [];
   const doneLug = publicLug.filter((i) => i.done).length;
   const cstats = categoryTotals(room);
-  const routeTotal = room.days.reduce((sum, d) => {
-    const s = routeStats(d.activities, d.transportMode);
-    return { distance: sum.distance + s.distance, minutes: sum.minutes + s.minutes, cost: sum.cost + s.cost };
-  }, { distance: 0, minutes: 0, cost: 0 });
 
   const daySections = room.days.map((day, di) => {
     const acts = [...day.activities].sort((a, b) => (a.time || '').localeCompare(b.time || ''));
-    const s = routeStats(acts, day.transportMode);
     const dayExp = room.expenses.filter((e) => e.date === day.date);
     return `<section class="day-block">
-      <div class="day-head"><span class="day-num">D${di + 1}</span><div><h2>${esc(day.title || `第 ${di + 1} 天`)}</h2><p>${fmtDate(day.date, { year: true })} ${weekday(day.date)}${day.theme ? ' · ' + esc(day.theme) : ''}</p></div><span class="day-route">路线 · ${formatKm(s.distance)} · ${formatMinutes(s.minutes)} · ${money(s.cost)}</span></div>
+      <div class="day-head"><span class="day-num">D${di + 1}</span><div><h2>${esc(day.title || `第 ${di + 1} 天`)}</h2><p>${fmtDate(day.date, { year: true })} ${weekday(day.date)}${day.theme ? ' · ' + esc(day.theme) : ''}</p></div><span class="day-route">高德真实导航 · ${acts.length} 个点位</span></div>
       ${day.notes ? `<div class="note">${esc(day.notes)}</div>` : ''}
       ${(day.warnings || []).length ? `<div class="warn">${day.warnings.map((w) => '⚠ ' + esc(w)).join('<br>')}</div>` : ''}
       <table class="tl">
         <thead><tr><th style="width:12%">时间</th><th style="width:10%">类型</th><th>安排</th><th style="width:14%">预算</th></tr></thead>
         <tbody>
         ${acts.map((a, i) => {
-          const leg = i > 0 ? legEstimate(acts[i - 1], a, day.transportMode) : null;
-          return `${leg && leg.distance ? `<tr class="leg"><td colspan="4">${esc(leg.label)} ${formatMinutes(leg.minutes)} · ${formatKm(leg.distance)}${leg.cost ? ' · ' + money(leg.cost) : ''}</td></tr>` : ''}
-          <tr><td class="time">${esc(a.time)}<br><span>${a.duration ? a.duration + ' 分钟' : ''}</span></td><td>${esc(a.type)}</td><td><b>${esc(a.title)}</b>${a.address ? `<br><span class="addr">${esc(a.address)}</span>` : ''}${a.note ? `<br><span class="addr">${esc(a.note)}</span>` : ''}${a.reservation ? `<br><span class="tag">预约：${esc(a.reservation)}</span>` : ''}${a.warn ? `<br><span class="warn-inline">避坑：${esc(a.warn)}</span>` : ''}</td><td>${a.cost || a.ticket ? money((Number(a.cost) || 0) + (Number(a.ticket) || 0)) : '—'}</td></tr>`;
+          return `<tr><td class="time">${esc(a.time)}<br><span>${a.duration ? a.duration + ' 分钟' : ''}</span></td><td>${esc(a.type)}</td><td><b>${esc(a.title)}</b>${a.address ? `<br><span class="addr">${esc(a.address)}</span>` : ''}${a.note ? `<br><span class="addr">${esc(a.note)}</span>` : ''}${a.reservation ? `<br><span class="tag">预约：${esc(a.reservation)}</span>` : ''}${a.warn ? `<br><span class="warn-inline">避坑：${esc(a.warn)}</span>` : ''}</td><td>${a.cost || a.ticket ? money((Number(a.cost) || 0) + (Number(a.ticket) || 0)) : '—'}</td></tr>`;
         }).join('')}
         ${acts.length === 0 ? '<tr><td colspan="4" class="muted">这天暂时没有安排。</td></tr>' : ''}
         </tbody>
       </table>
-      <div class="day-meta"><span>当日交通估算：${money(s.cost)}</span><span>当日记账：${money(dayExp.reduce((x, e) => x + Number(e.amount || 0), 0))}（${dayExp.length} 笔）</span><span>当日点位：${acts.length} 个</span></div>
+      <div class="day-meta"><span>当日记账：${money(dayExp.reduce((x, e) => x + Number(e.amount || 0), 0))}（${dayExp.length} 笔）</span><span>当日点位：${acts.length} 个</span><span>路线与导航以高德地图为准</span></div>
       ${(day.todos || []).length ? `<div class="todos"><b>当日待办：</b>${day.todos.map((t) => `${t.done ? '☑' : '☐'} ${esc(t.text)}`).join('　')}</div>` : ''}
     </section>`;
   }).join('');
@@ -147,8 +139,8 @@ function buildPrintHTML(room) {
         <div class="kv"><span>公共花费</span><b>${money(stats.shared)}</b></div>
         <div class="kv"><span>个人消费</span><b>${money(stats.personal)}</b></div>
         <div class="kv"><span>预算剩余</span><b>${money((Number(room.meta.budget) || 0) - stats.total)}</b></div>
-        <div class="kv"><span>全程路线</span><b>${formatKm(routeTotal.distance)} · ${formatMinutes(routeTotal.minutes)}</b></div>
-        <div class="kv"><span>交通预算</span><b>${money(routeTotal.cost)}</b></div>
+        <div class="kv"><span>路线导航</span><b>高德地图实时规划</b></div>
+        <div class="kv"><span>交通费用</span><b>以实际支付为准</b></div>
       </div>
     </div>
     <div class="box" style="margin-top:5mm"><h3>全程路线一览</h3>
@@ -206,7 +198,7 @@ function buildPrintHTML(room) {
       <div class="box"><h3>当地禁忌</h3>${(room.prep?.taboos || []).map((t) => `<div class="check">· ${esc(t)}</div>`).join('') || '<div class="muted">暂无</div>'}</div>
       <div class="box"><h3>避雷与贴士</h3>${(room.prep?.tips || []).map((t) => `<div class="check">· ${esc(t)}</div>`).join('') || '<div class="muted">暂无</div>'}</div>
     </div>
-    ${dest?.photoSpots?.length ? `<div class="box" style="margin-top:5mm"><h3>网红打卡点</h3>${dest.photoSpots.map((s) => `<div class="kv"><span><b>${esc(s.name)}</b><br><span class="muted" style="font-size:8pt">${esc(s.reason || '')}</span></span><b style="font-size:8pt;color:#2f715e">${esc(s.bestTime || '')}</b></div>`).join('')}</div>` : ''}
+    ${(room.checkins || []).length ? `<div class="box" style="margin-top:5mm"><h3>手动打卡点</h3>${room.checkins.map((c) => `<div class="kv"><span><b>${c.done ? '☑' : '☐'} ${esc(c.title)}</b><br><span class="muted" style="font-size:8pt">${esc(c.address || '')} ${esc(c.note || '')}</span></span><b style="font-size:8pt;color:#2f715e">${c.done ? '已打卡' : '待打卡'}</b></div>`).join('')}</div>` : ''}
     <div class="foot"><span>同行 TripMates · 一起去旅行，从一起做攻略开始</span><span>${esc(room.destination)} · ${tripDays(room.startDate, room.endDate)} 天</span></div>
   </div>
   </body></html>`;

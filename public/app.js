@@ -12,11 +12,11 @@ import {
   weatherFor
 } from './actions.js';
 import {
-  renderGuest, renderHome, renderTripShell, renderView, refreshChrome, currentDay, destinationPhotoSpots, mountView
+  renderGuest, renderHome, renderTripShell, renderView, refreshChrome, currentDay, mountView
 } from './views.js';
 import * as M from './modals.js';
 import { exportPDF, exportCSV } from './export.js';
-import { routeStats } from './map.js';
+import { amapSearchPOI } from './map.js';
 
 let viewRefreshTimer = null;
 
@@ -105,7 +105,7 @@ async function openRoom(id, tab = 'overview', { updateHash = true } = {}) {
   try {
     await loadRoom(id);
     S.view = 'trip';
-    S.tab = ['overview', 'itinerary', 'luggage', 'expenses', 'prep'].includes(tab) ? tab : 'overview';
+    S.tab = ['overview', 'itinerary', 'luggage', 'expenses', 'media', 'prep'].includes(tab) ? tab : 'overview';
     S.dayId = S.room.days[0]?.id || null;
     renderTripShell();
     connectSSE();
@@ -121,7 +121,7 @@ async function openRoom(id, tab = 'overview', { updateHash = true } = {}) {
 
 function switchTab(tab, { updateHash = true } = {}) {
   if (!S.room) return;
-  if (!['overview', 'itinerary', 'luggage', 'expenses', 'prep'].includes(tab)) tab = 'overview';
+  if (!['overview', 'itinerary', 'luggage', 'expenses', 'media', 'prep'].includes(tab)) tab = 'overview';
   S.tab = tab;
   if (!S.dayId) S.dayId = S.room.days[0]?.id || null;
   renderTripShell();
@@ -247,10 +247,10 @@ async function onSessionReady(e) {
 
 const WRITE_ACTIONS = new Set([
   'add-activity', 'add-day', 'day-settings', 'delete-day', 'delete-activity', 'move-activity',
-  'set-mode', 'smart-plan', 'smart-fill', 'add-photo-day', 'lug-toggle', 'lug-template',
-  'lug-templates', 'lug-add', 'lug-delete', 'lug-clear', 'add-expense', 'edit-expense',
-  'delete-expense', 'doc-toggle', 'doc-delete', 'reminder-toggle', 'reminder-delete',
-  'trip-settings'
+  'set-mode', 'lug-toggle', 'lug-template', 'lug-templates', 'lug-add', 'lug-delete', 'lug-clear',
+  'add-expense', 'edit-expense', 'delete-expense', 'doc-toggle', 'doc-delete', 'reminder-toggle',
+  'reminder-delete', 'trip-settings', 'add-checkin', 'checkin-edit', 'checkin-toggle', 'checkin-delete',
+  'photo-upload', 'photo-like', 'photo-delete', 'calibrate-points'
 ]);
 
 async function onClick(e) {
@@ -336,6 +336,65 @@ async function onClick(e) {
       case 'tab':
         if (el.dataset.tab) switchTab(el.dataset.tab);
         break;
+      case 'media-tab':
+        S.mediaTab = ['checkins', 'inspiration', 'results'].includes(el.dataset.tab) ? el.dataset.tab : 'checkins';
+        renderView(false);
+        break;
+      case 'photo-filter':
+        S.photoFilter = el.dataset.filter === 'hot' ? 'hot' : 'all';
+        renderView(false);
+        break;
+      case 'add-checkin':
+        M.openCheckin();
+        break;
+      case 'checkin-edit':
+        M.openCheckin(el.dataset.id);
+        break;
+      case 'checkin-toggle': {
+        const item = (S.room.checkins || []).find((c) => c.id === el.dataset.id);
+        if (item) await sendOps([{ type: 'checkin.update', payload: { checkinId: item.id, fields: { done: !item.done } } }], { silent: true });
+        break;
+      }
+      case 'checkin-delete': {
+        closeAllModals();
+        const item = (S.room.checkins || []).find((c) => c.id === el.dataset.id);
+        if (!item) return;
+        const ok = await showConfirm({ title: '删除这个打卡点？', text: '「' + item.title + '」会从旅拍中删除。', confirm: '删除', danger: true, icon: 'trash' });
+        if (!ok) return;
+        await sendOps([{ type: 'checkin.delete', payload: { checkinId: item.id } }], { silent: true });
+        toast('打卡点已删除');
+        break;
+      }
+      case 'photo-upload':
+        M.openPhotoUpload(el.dataset.library || 'results');
+        break;
+      case 'photo-open':
+        M.openPhotoDetail(el.dataset.library, el.dataset.id);
+        break;
+      case 'photo-like': {
+        await sendOps([{ type: 'photo.like', payload: { library: el.dataset.library, photoId: el.dataset.id } }], { silent: true });
+        if (S.modals.length) M.openPhotoDetail(el.dataset.library, el.dataset.id);
+        break;
+      }
+      case 'photo-delete': {
+        const lib = el.dataset.library === 'inspiration' ? 'inspiration' : 'results';
+        const post = (S.room.photos?.[lib] || []).find((p) => p.id === el.dataset.id);
+        closeAllModals();
+        if (!post) return;
+        const ok = await showConfirm({ title: '删除这张照片？', text: '图片会从旅拍和存储中删除，此操作不可恢复。', confirm: '删除', danger: true, icon: 'trash' });
+        if (!ok) return;
+        await sendOps([{ type: 'photo.delete', payload: { library: lib, photoId: post.id } }], { silent: true });
+        try { await api('/api/rooms/' + S.room.id + '/images?path=' + encodeURIComponent(post.path), { method: 'DELETE' }); } catch (_) {}
+        toast('照片已删除');
+        break;
+      }
+      case 'calibrate-points':
+        await calibratePoints();
+        break;
+      case 'refresh-route':
+        S.routeCache = {};
+        renderView(false);
+        break;
       case 'open-day':
         if (!el.dataset.day) return;
         S.dayId = el.dataset.day;
@@ -368,16 +427,6 @@ async function onClick(e) {
         break;
       case 'set-mode':
         await sendOps([{ type: 'day.update', payload: { dayId: S.dayId, transportMode: el.dataset.mode } }], { silent: true });
-        break;
-      case 'smart-plan':
-        await smartPlan();
-        break;
-      case 'smart-fill':
-        await smartFill();
-        break;
-      case 'compare':
-        S.compareOpen = !S.compareOpen;
-        renderView(false);
         break;
       case 'todo-toggle':
         break;
@@ -449,15 +498,6 @@ async function onClick(e) {
       case 'palette':
         S.paletteStyle = el.dataset.palette;
         renderView(false);
-        break;
-      case 'add-photo': {
-        const spots = destinationPhotoSpots(S.room);
-        const spot = spots[Number(el.dataset.spot)];
-        if (spot) M.openPhotoDay(spot);
-        break;
-      }
-      case 'add-photo-day':
-        await addSpotToDay(el.dataset.day);
         break;
       case 'invite':
         M.openInvite();
@@ -687,6 +727,7 @@ async function onSubmit(e) {
         if (!title) { toast('给这个点位起个名字', 'warn'); return; }
         const latRaw = String(fd.get('lat') || '').trim();
         const lngRaw = String(fd.get('lng') || '').trim();
+        if (!latRaw || !lngRaw) { toast('请先搜索高德 POI 或在地图上选点，点位必须绑定高德坐标', 'warn'); return; }
         const payload = {
           title,
           type: String(fd.get('type') || '景点'),
@@ -699,8 +740,15 @@ async function onSubmit(e) {
           closed: String(fd.get('closed') || ''),
           note: String(fd.get('note') || ''),
           warn: String(fd.get('warn') || ''),
-          lat: latRaw ? Number(latRaw) : null,
-          lng: lngRaw ? Number(lngRaw) : null
+          lat: Number(latRaw),
+          lng: Number(lngRaw),
+          coordinateSystem: 'GCJ-02',
+          amapPoiId: String(fd.get('amapPoiId') || ''),
+          city: String(fd.get('city') || ''),
+          adcode: String(fd.get('adcode') || ''),
+          poiType: String(fd.get('poiType') || ''),
+          photo: String(fd.get('photo') || ''),
+          photoPalette: String(fd.get('photoPalette') || '').split(',').filter(Boolean)
         };
         setBusy(form, true, '保存中…');
         if (activityId) await sendOps([{ type: 'activity.update', payload: { dayId, activityId, fields: payload } }], { silent: true });
@@ -709,7 +757,46 @@ async function onSubmit(e) {
         closeAllModals();
         if (S.tab !== 'itinerary') switchTab('itinerary');
         else renderView(true);
-        toast(activityId ? '点位已更新，路线已重算' : '已加入当天行程');
+        toast(activityId ? '点位已更新，高德路线已重新计算' : '已加入当天行程');
+        break;
+      }
+      case 'checkin': {
+        const fd = new FormData(form);
+        const checkinId = String(fd.get('checkinId') || '');
+        const title = String(fd.get('title') || '').trim();
+        if (!title) { toast('填写打卡点名称', 'warn'); return; }
+        const latRaw = String(fd.get('lat') || '').trim();
+        const lngRaw = String(fd.get('lng') || '').trim();
+        const payload = {
+          title,
+          lat: latRaw ? Number(latRaw) : null,
+          lng: lngRaw ? Number(lngRaw) : null,
+          amapPoiId: String(fd.get('amapPoiId') || ''),
+          city: String(fd.get('city') || ''),
+          adcode: String(fd.get('adcode') || ''),
+          address: String(fd.get('address') || ''),
+          note: String(fd.get('note') || ''),
+          photo: String(fd.get('photo') || ''),
+          done: fd.get('done') === 'on'
+        };
+        setBusy(form, true, '保存中…');
+        if (checkinId) await sendOps([{ type: 'checkin.update', payload: { checkinId, fields: payload } }], { silent: true });
+        else await sendOps([{ type: 'checkin.add', payload }], { silent: true });
+        S.mediaTab = 'checkins';
+        closeAllModals();
+        if (S.tab !== 'media') switchTab('media');
+        else renderView(true);
+        toast(checkinId ? '打卡点已更新' : '打卡点已创建');
+        break;
+      }
+      case 'photo-comment': {
+        const fd = new FormData(form);
+        const content = String(fd.get('content') || '').trim();
+        if (!content) return;
+        const library = String(fd.get('library') || 'results');
+        const photoId = String(fd.get('photoId') || '');
+        await sendOps([{ type: 'photo.comment.add', payload: { library, photoId, content } }], { silent: true });
+        M.openPhotoDetail(library, photoId);
         break;
       }
       case 'expense': {
@@ -886,107 +973,45 @@ async function moveActivity(dayId, activityId, dir) {
   toast('顺序已调整');
 }
 
-async function smartPlan() {
-  const day = currentDay();
-  if (!day) return;
-  const withCoords = day.activities.filter((a) => a.lat != null && a.lng != null);
-  if (withCoords.length < 2) { toast('至少需要两个有地图坐标的点位，才能规划路线', 'warn'); return; }
-  const before = routeStats(day.activities, day.transportMode);
-  // 使用 map.js 中的最近邻 + 2-opt 路线算法
-  const mod = await import('./map.js');
-  const ids = mod.planRoute(day.activities);
-  const byId = new Map(day.activities.map((a) => [a.id, a]));
-  let ordered = ids.map((id) => byId.get(id)).filter(Boolean);
-  // 住宿通常是当天最后一站：用它作为路线起点锚定，但不要把它挪到早上
-  const hotel = ordered.find((a) => a.type === '住宿' && toMin(a.time) >= 15 * 60);
-  if (hotel && ordered.length > 1) {
-    ordered = ordered.filter((a) => a.id !== hotel.id);
-    ordered.push(hotel);
+async function calibratePoints() {
+  if (!S.room) return;
+  const items = [];
+  for (const day of S.room.days) {
+    for (const act of day.activities || []) {
+      if (act.lat != null && act.coordinateSystem !== 'GCJ-02') items.push({ day, act });
+    }
   }
-  const after = routeStats(ordered, day.transportMode);
-  const saved = Math.max(0, before.distance - after.distance);
+  if (!items.length) { toast('所有点位都已绑定高德坐标'); return; }
   const ok = await showConfirm({
-    title: '重新规划这一天的路线？',
-    text: `会按「住宿 → 最近点位」的顺序重新串联，预计从 ${before.distance.toFixed(1)} km 缩短到 ${after.distance.toFixed(1)} km${saved > 0.2 ? `，少走约 ${saved.toFixed(1)} km` : ''}。各点位的到达时间会按停留时长和交通时间顺延。`,
-    confirm: '重新规划', icon: 'sparkles'
+    title: '用高德 POI 校准点位？',
+    text: '将逐个用点位名称搜索高德真实 POI，并更新坐标、地址和 POI 信息。找不到同名 POI 的点位会保留原坐标。',
+    confirm: '开始校准', icon: 'navigation'
   });
   if (!ok) return;
-  let cursor = 9 * 60;
-  const firstTime = toMin(ordered[0]?.time || '09:00');
-  if (firstTime && firstTime <= 15 * 60) cursor = firstTime;
-  const items = [];
-  ordered.forEach((a, i) => {
-    if (a.type === '住宿' && toMin(a.time) >= 15 * 60) {
-      // 保留原入住时间；若路线太晚则顺延
-      const stayTime = Math.max(toMin(a.time), Math.round(cursor / 5) * 5);
-      items.push({ id: a.id, time: `${String(Math.floor(stayTime / 60)).padStart(2, '0')}:${String(stayTime % 60).padStart(2, '0')}` });
-      return;
-    }
-    if (i > 0 && ordered[i - 1].type !== '住宿') {
-      const prev = ordered[i - 1];
-      const leg = mod.legEstimate(prev, a, day.transportMode);
-      cursor += (Number(prev.duration) || 60) + leg.minutes;
-      cursor = Math.round(cursor / 5) * 5;
-    }
-    cursor = Math.min(cursor, 23 * 60 + 40);
-    items.push({ id: a.id, time: `${String(Math.floor(cursor / 60)).padStart(2, '0')}:${String(cursor % 60).padStart(2, '0')}` });
-  });
-  await sendOps([{ type: 'activity.plan', payload: { dayId: day.id, items } }], { silent: true });
-  S.dayId = day.id;
-  toast('路线已优化，时间和交通费用都重新算好了');
-}
-
-async function smartFill() {
-  const day = currentDay();
-  const dest = getDestination(S.room.destinationId);
-  if (!day || !dest) { toast('这个目的地暂时没有推荐点位，手动添加就好', 'warn'); return; }
-  const exist = new Set(day.activities.map((a) => a.title));
-  const sights = (dest.attractions || []).filter((a) => a.type !== '住宿' && !exist.has(a.name));
-  const restaurants = (dest.attractions || []).filter((a) => a.type === '餐厅' && !exist.has(a.name));
-  const picks = [];
-  const used = new Set();
-  for (const a of sights.filter((x) => x.type === '景点').slice(0, 2)) { picks.push(a); used.add(a.name); }
-  if (restaurants[0]) picks.push(restaurants[0]);
-  if (picks.length < 2) { toast('推荐点位不够，先手动添加几个吧', 'warn'); return; }
-  const times = picks.length === 3 ? ['09:30', '14:00', '18:30'] : ['09:30', '15:00'];
-  const ops = picks.map((p, i) => ({
-    type: 'activity.add',
-    payload: {
-      dayId: day.id,
-      activity: {
-        title: p.name, type: p.type || '景点', time: times[i] || '16:00',
-        duration: p.duration || (p.type === '餐厅' ? 75 : 100),
-        lat: p.lat, lng: p.lng, address: p.address || '', cost: p.cost || 0,
-        ticket: p.ticket || 0, note: p.note || '', warn: p.warn || '',
-        reservation: p.type === '餐厅' ? '记得提前取号 / 订位' : ''
-      }
-    }
-  }));
+  toast('正在逐个搜索高德 POI，请稍候…', 'info');
+  const ops = [];
+  for (const item of items.slice(0, 20)) {
+    try {
+      const results = await amapSearchPOI(item.act.title, item.act.city || S.room.destination);
+      if (!results.length) continue;
+      const r = results[0];
+      ops.push({
+        type: 'activity.update',
+        payload: {
+          dayId: item.day.id,
+          activityId: item.act.id,
+          fields: {
+            lat: r.lat, lng: r.lng, coordinateSystem: 'GCJ-02', amapPoiId: r.id,
+            city: r.city, adcode: r.adcode, poiType: r.type,
+            address: item.act.address || r.address
+          }
+        }
+      });
+    } catch (_) { break; }
+  }
+  if (!ops.length) { toast('高德没有匹配到这些旧点位，请手动搜索校准', 'warn'); return; }
   await sendOps(ops, { silent: true });
-  S.dayId = day.id;
-  renderView(false);
-  toast(`已按${dest.name}推荐填充 ${picks.length} 个点位，可以继续调整`);
-}
-
-async function addSpotToDay(dayId) {
-  const spot = S.pendingSpot;
-  if (!spot || !dayId) return;
-  await sendOps([{
-    type: 'activity.add',
-    payload: {
-      dayId,
-      activity: {
-        title: spot.name, type: '景点', time: '16:00', duration: 60,
-        lat: spot.lat, lng: spot.lng, address: S.room.sceneName || S.room.destination,
-        note: spot.reason || '', warn: spot.tip || '', cost: 0, ticket: 0
-      }
-    }
-  }], { silent: true });
-  S.pendingSpot = null;
-  S.dayId = dayId;
-  closeAllModals();
-  switchTab('itinerary');
-  toast('打卡点已加入行程');
+  toast('已用高德校准 ' + ops.length + ' 个点位');
 }
 
 async function applyLuggageTemplate(key) {

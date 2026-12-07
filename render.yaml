@@ -21,3 +21,11 @@ services:
         sync: false
       - key: SUPABASE_TABLE
         value: tripmates_state
+      - key: SUPABASE_STORAGE_BUCKET
+        value: trip-images
+      - key: REQUIRE_SUPABASE_STORAGE
+        value: "1"
+      - key: AMAP_JS_KEY
+        sync: false
+      - key: AMAP_SECURITY_CODE
+        sync: false

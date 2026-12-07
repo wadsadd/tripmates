@@ -6,9 +6,9 @@ import {
   countdownText, timeAgo, durationText, toMin, toTime, avatar, avatarStack, memberOf, currentMember,
   isOwner, getDestination, sceneSvg, sceneForDestination, toast, TYPE_META, CATEGORIES, CATEGORY_ICON,
   EXPENSE_CATS, LUGGAGE_TEMPLATES, SCENE_PALETTES, expenseStats, categoryTotals, dayExpenses,
-  settlementOf, expenseShares, diffDays, todayStr, fmtClock, clamp, safeColor, digit, scenePalette
+  settlementOf, expenseShares, diffDays, todayStr, fmtClock, clamp, safeColor, digit, scenePalette, imageUrl, api
 } from './core.js';
-import { TRANSPORT_MODES, MODE_ORDER, routeStats, compareModes, legEstimate, formatKm, formatMinutes, TripMap } from './map.js';
+import { TRANSPORT_MODES, MODE_ORDER, resolveMode, formatKm, formatMinutes, TripMap, planDayRoute, amapSearchPOI } from './map.js';
 import { fetchWeather, weatherFor } from './actions.js';
 
 let activeMap = null;
@@ -261,6 +261,7 @@ const TABS = [
   { key: 'itinerary', label: '每日行程', icon: 'map' },
   { key: 'luggage', label: '行李清单', icon: 'luggage' },
   { key: 'expenses', label: 'AA 账单', icon: 'wallet' },
+  { key: 'media', label: '旅拍', icon: 'camera' },
   { key: 'prep', label: '行前准备', icon: 'clipboard' }
 ];
 
@@ -363,7 +364,8 @@ export function renderView(preserve = true) {
     : S.tab === 'itinerary' ? itineraryHTML()
       : S.tab === 'luggage' ? luggageHTML()
         : S.tab === 'expenses' ? expensesHTML()
-          : prepHTML();
+          : S.tab === 'media' ? mediaHTML()
+            : prepHTML();
   holder.innerHTML = html;
   mountView();
   if (preserve) requestAnimationFrame(() => window.scrollTo(0, y));
@@ -480,7 +482,7 @@ function overviewHTML() {
           ${room.days.map((d, i) => `<div class="day-row" data-action="open-day" data-day="${esc(d.id)}">
             <div class="dr-badge"><b>D${i + 1}</b><span>${fmtDate(d.date)}</span></div>
             <div class="dr-content"><div class="dr-title">${esc(d.title || d.theme || '自由探索')}</div><div class="dr-dots">${routeMini(d.activities)}</div></div>
-            <div class="dr-side"><b>${d.activities.length} 个点</b>${esc(d.transportMode ? TRANSPORT_MODES[d.transportMode]?.label || '' : '')}</div>
+            <div class="dr-side"><b>${d.activities.length} 个点</b>${esc(d.transportMode ? TRANSPORT_MODES[resolveMode(d.transportMode)]?.label || '' : '')}</div>
           </div>`).join('')}
         </div>
         <button class="add-activity-btn" style="margin-top:8px" data-action="add-day">${ic('plus')}加一天</button>
@@ -536,6 +538,40 @@ function overviewHTML() {
 /* Itinerary                                                          */
 /* ================================================================== */
 
+
+function pointWeatherKey(act, day) {
+  return [act.lat, act.lng, day.date].join(',');
+}
+
+export function pointWeatherFor(act, day) {
+  if (!act || !day) return null;
+  S.pointWeather = S.pointWeather || {};
+  return S.pointWeather[pointWeatherKey(act, day)] || null;
+}
+
+async function ensurePointWeather(day) {
+  if (!day) return;
+  S.pointWeather = S.pointWeather || {};
+  S.pointWeatherLoading = S.pointWeatherLoading || {};
+  const targets = (day.activities || []).filter((a) => Number.isFinite(Number(a.lat)) && Number.isFinite(Number(a.lng)));
+  let changed = false;
+  await Promise.all(targets.map(async (act) => {
+    const key = pointWeatherKey(act, day);
+    if (S.pointWeather[key] || S.pointWeatherLoading[key]) return;
+    S.pointWeatherLoading[key] = true;
+    try {
+      const data = await api('/api/point-weather?lat=' + encodeURIComponent(act.lat) + '&lng=' + encodeURIComponent(act.lng) + '&date=' + encodeURIComponent(day.date));
+      S.pointWeather[key] = data;
+    } catch (_) {
+      S.pointWeather[key] = { available: false, reason: '天气查询失败' };
+    } finally {
+      S.pointWeatherLoading[key] = false;
+      changed = true;
+    }
+  }));
+  if (changed && S.tab === 'itinerary' && currentDay()?.id === day.id) renderView(false);
+}
+
 const GROUPS = [
   { label: '上午', min: 0, max: 11 * 60 + 59 },
   { label: '下午', min: 12 * 60, max: 17 * 60 + 59 },
@@ -553,9 +589,11 @@ function activityCard(act, day, index) {
       <div class="act-time"><b>${esc(act.time)}</b><span>${durationText(act.duration)}</span></div>
       <div class="act-icon ${meta.cls}">${ic(meta.icon)}</div>
       <div class="act-main">
-        <div class="act-top"><div class="act-title">${esc(act.title)}</div></div>
+        <div class="act-top"><div class="act-title">${esc(act.title)}</div>${act.lat != null ? (act.coordinateSystem === 'GCJ-02' ? '' : '<span class="act-tag warn">旧坐标待校准</span>') : '<span class="act-tag warn">未绑定高德位置</span>'}</div>
         ${act.address ? `<div class="act-tags"><span class="act-tag">${ic('pin')}${esc(act.address)}</span>${reservation}${ticket}${closed}</div>` : `<div class="act-tags">${reservation}${ticket}${closed}</div>`}
+        ${act.photo ? `<div class="act-photo"><img src="${esc(imageUrl(act.photo))}" alt="${esc(act.title)}" loading="lazy"></div>` : ''}
         ${act.note ? `<div class="act-note">${esc(act.note)}</div>` : ''}
+        ${pointWeatherFor(act, day)?.available ? `<div class="act-tags" style="margin-top:5px"><span class="act-tag weather">${pointWeatherFor(act, day).icon || '⛅'} ${pointWeatherFor(act, day).tempMax}° / ${pointWeatherFor(act, day).tempMin}° · 点位预报</span></div>` : ''}
         ${warn ? `<div class="act-tags" style="margin-top:5px">${warn}</div>` : ''}
       </div>
       <div class="act-cost">${act.cost ? `<b>${money(act.cost)}</b><span>预计</span>` : `<span class="muted">—</span>`}</div>
@@ -565,49 +603,93 @@ function activityCard(act, day, index) {
   </div>`;
 }
 
-function travelLeg(prev, next, mode) {
-  const leg = legEstimate(prev, next, mode);
-  if (!leg.distance) return `<div class="travel-leg"><span class="leg-chip">${ic(TRANSPORT_MODES[mode]?.icon || 'walk')}${esc(TRANSPORT_MODES[mode]?.label || '步行')}</span><span>同一点位</span></div>`;
+function routeKey(day) {
+  const coords = (day.activities || []).map((a) => `${a.id}:${a.lng || ''},${a.lat || ''}`).join('|');
+  return `${day.id}:${resolveMode(day.transportMode)}:${coords}`;
+}
+
+export function routeFor(day) {
+  if (!day) return null;
+  S.routeCache = S.routeCache || {};
+  return S.routeCache[routeKey(day)] || null;
+}
+
+export async function ensureDayRoute(day) {
+  if (!day) return;
+  S.routeCache = S.routeCache || {};
+  S.routeLoading = S.routeLoading || {};
+  const key = routeKey(day);
+  if (S.routeCache[key] || S.routeLoading[key]) return;
+  const points = (day.activities || []).filter((a) => Number.isFinite(Number(a.lat)) && Number.isFinite(Number(a.lng)));
+  if (points.length < 2) {
+    S.routeCache[key] = { ok: true, provider: 'amap', mode: resolveMode(day.transportMode), legs: [], distance: 0, minutes: 0, tolls: 0, updatedAt: new Date().toISOString() };
+    if (S.tab === 'itinerary' && currentDay()?.id === day.id) renderView(false);
+    return;
+  }
+  S.routeLoading[key] = true;
+  try {
+    const city = points.find((a) => a.city)?.city || S.room?.destination || '';
+    const route = await planDayRoute(points, day.transportMode, city);
+    S.routeCache[key] = route;
+  } catch (err) {
+    S.routeCache[key] = { ok: false, provider: 'amap', mode: resolveMode(day.transportMode), legs: [], distance: 0, minutes: 0, tolls: 0, error: err.message || '高德路线获取失败' };
+  } finally {
+    S.routeLoading[key] = false;
+  }
+  if (S.tab === 'itinerary' && currentDay()?.id === day.id) renderView(false);
+}
+
+function travelLeg(prev, next, day, index) {
+  const mode = resolveMode(day.transportMode);
+  const conf = TRANSPORT_MODES[mode];
+  const route = routeFor(day);
+  const leg = route?.legs?.[index - 1];
+  if (!route) {
+    return `<div class="travel-leg"><span class="leg-chip">${ic(conf.icon)}${esc(conf.label)}</span><span>高德路线计算中…</span></div>`;
+  }
+  if (!leg) {
+    return `<div class="travel-leg"><span class="leg-chip">${ic(conf.icon)}${esc(conf.label)}</span><span>高德未返回该段路线</span></div>`;
+  }
+  if (!leg.ok) {
+    return `<div class="travel-leg"><span class="leg-line"><span class="leg-dash"></span></span><span class="leg-chip">${ic(conf.icon)}${esc(conf.label)}</span><span class="leg-warn">${esc(leg.error || '路线获取失败')}</span></div>`;
+  }
   return `<div class="travel-leg">
     <span class="leg-line"><span class="leg-dash"></span></span>
-    <span class="leg-chip">${ic(leg.icon)}${esc(leg.label)} ${formatMinutes(leg.minutes)}</span>
-    <span>${formatKm(leg.distance)} · ${leg.cost ? money(leg.cost) : '免费'}</span>
-    ${leg.distance > 6 && mode === 'walk' ? '<span class="leg-warn">距离较远，建议换交通方式</span>' : ''}
+    <span class="leg-chip">${ic(conf.icon)}${esc(conf.label)} ${formatMinutes(leg.minutes)}</span>
+    <span>${formatKm(leg.distance)}${leg.tolls ? ' · 过路费约 ' + money(leg.tolls) : ''}</span>
+    <a class="leg-nav" href="${esc(leg.navigationUrl)}" target="_blank" rel="noopener">高德导航 ${ic('navigation')}</a>
   </div>`;
 }
 
 function mapPanel(day) {
   const points = day.activities.filter((a) => a.lat != null && a.lng != null);
-  const stats = routeStats(day.activities, day.transportMode);
-  const compare = compareModes(day.activities);
-  const maxMin = Math.max(...compare.map((c) => c.minutes), 1);
+  const mode = resolveMode(day.transportMode);
+  const route = routeFor(day);
+  const loading = !route && points.length > 1;
   return `<div class="card map-card">
     <div class="map-toolbar">
       <div class="mode-seg">
-        ${MODE_ORDER.map((m) => `<button class="mode-btn ${day.transportMode === m ? 'active' : ''}" data-action="set-mode" data-mode="${m}" title="${esc(TRANSPORT_MODES[m].label)}"><span>${ic(TRANSPORT_MODES[m].icon)}</span><span>${esc(TRANSPORT_MODES[m].label)}</span></button>`).join('')}
+        ${MODE_ORDER.map((m) => `<button class="mode-btn ${mode === m ? 'active' : ''}" data-action="set-mode" data-mode="${m}" title="${esc(TRANSPORT_MODES[m].label)}"><span>${ic(TRANSPORT_MODES[m].icon)}</span><span>${esc(TRANSPORT_MODES[m].label)}</span></button>`).join('')}
       </div>
       <span class="spacer"></span>
-      <button class="btn btn-ghost btn-sm" data-action="smart-plan" title="按最短路线重排">${ic('sparkles')}智能排序</button>
+      <span class="chip line" title="路线、距离、耗时来自高德地图">${ic('navigation')}高德真实路线</span>
     </div>
     <div class="map-wrap">
       <div class="trip-map" id="day-map"></div>
-      ${!points.length ? `<div class="map-empty">${ic('map')}<b>还没有可以落在地图上的点位</b><span>添加景点、餐厅或住宿，路线会自动连起来</span><button class="btn btn-primary btn-sm" data-action="add-activity" style="margin-top:5px">${ic('plus')}添加第一个点位</button></div>` : ''}
+      ${!points.length ? `<div class="map-empty">${ic('map')}<b>还没有绑定高德坐标的点位</b><span>添加景点时搜索高德 POI，或在地图上点选位置</span><button class="btn btn-primary btn-sm" data-action="add-activity" style="margin-top:5px">${ic('plus')}添加第一个点位</button></div>` : ''}
     </div>
     <div class="route-summary">
       <div class="rs-item"><b>${points.length}</b><span>个点位</span></div>
-      <div class="rs-item"><b>${formatKm(stats.distance)}</b><span>路线距离</span></div>
-      <div class="rs-item"><b>${formatMinutes(stats.minutes)}</b><span>路上耗时</span></div>
-      <div class="rs-item"><b>${money(stats.cost)}</b><span>交通预算</span></div>
+      <div class="rs-item"><b>${route?.ok ? formatKm(route.distance) : (loading ? '…' : '—')}</b><span>真实路线距离</span></div>
+      <div class="rs-item"><b>${route?.ok ? formatMinutes(route.minutes) : (loading ? '…' : '—')}</b><span>真实耗时</span></div>
+      <div class="rs-item"><b>${route?.tolls ? money(route.tolls) : '—'}</b><span>高德过路费</span></div>
     </div>
     <div class="route-actions">
-      <button class="btn btn-soft btn-sm" data-action="smart-plan">${ic('sparkles')}一键优化路线</button>
+      <button class="btn btn-soft btn-sm" data-action="refresh-route">${ic('refresh')}重新获取路线</button>
       <button class="btn btn-ghost btn-sm" data-action="add-activity">${ic('plus')}添加点位</button>
-      <button class="compare-toggle ${S.compareOpen ? 'open' : ''}" data-action="compare">${S.compareOpen ? '收起方式对比' : '对比所有交通方式'}${ic('chevron-down')}</button>
+      <span class="route-provider">路线 / 耗时 / 导航由高德地图提供</span>
     </div>
-    ${S.compareOpen ? `<div class="mode-compare">
-      <div class="mode-row head"><span>方式</span><span>耗时占比</span><span>费用</span><span>耗时</span></div>
-      ${compare.map((c) => `<div class="mode-row ${c.mode === day.transportMode ? 'current' : ''}"><span class="mode-name">${ic(c.icon)}${esc(c.label)}</span><div class="mc-bar"><span style="width:${Math.max(3, c.minutes / maxMin * 100)}%"></span></div><b>${money(c.cost)}</b><b>${formatMinutes(c.minutes)}</b></div>`).join('')}
-    </div>` : ''}
+    ${route && !route.ok ? `<div class="route-error">${ic('alert')}部分路段未返回：${esc(route.error || route.legs.find((l) => !l.ok)?.error || '请检查点位是否在高德路网范围内')}</div>` : ''}
   </div>`;
 }
 
@@ -615,13 +697,14 @@ function itineraryHTML() {
   const room = S.room;
   const day = currentDay();
   if (!day) return '';
-  const stats = routeStats(day.activities, day.transportMode);
+  const route = routeFor(day);
+  const mode = resolveMode(day.transportMode);
+  const legacyCount = room.days.reduce((n, d) => n + (d.activities || []).filter((a) => a.lat != null && a.coordinateSystem !== 'GCJ-02').length, 0);
   const acts = [...day.activities];
   let lastGroup = '';
   let timeline = '';
-  const hasDestData = !!destOf(room);
   if (!acts.length) {
-    timeline = `<div class="tl-empty">${ic('map')}<b>今天还没有安排</b>${hasDestData ? '从推荐点位里挑几个，或者让同行智能填充一日初稿。' : '这是自定义路线，点「添加点位」搜索城市，或直接在地图上选点。'}<div style="display:flex;gap:8px;justify-content:center;margin-top:12px;flex-wrap:wrap"><button class="btn btn-primary btn-sm" data-action="add-activity">${ic('plus')}添加点位</button>${hasDestData ? `<button class="btn btn-ghost btn-sm" data-action="smart-fill">${ic('sparkles')}智能填充初稿</button>` : ''}</div></div>`;
+    timeline = `<div class="tl-empty">${ic('map')}<b>今天还没有安排</b>添加点位时搜索高德 POI，或在地图上直接点选，坐标和导航都来自高德。<div style="display:flex;gap:8px;justify-content:center;margin-top:12px;flex-wrap:wrap"><button class="btn btn-primary btn-sm" data-action="add-activity">${ic('plus')}添加点位</button></div></div>`;
   } else {
     acts.forEach((act, i) => {
       const group = GROUPS.find((g) => toMin(act.time) >= g.min && toMin(act.time) <= g.max)?.label || '晚上';
@@ -629,7 +712,7 @@ function itineraryHTML() {
         timeline += `<div class="tl-group-label">${group}</div>`;
         lastGroup = group;
       }
-      if (i > 0) timeline += travelLeg(acts[i - 1], act, day.transportMode);
+      if (i > 0) timeline += travelLeg(acts[i - 1], act, day, i);
       timeline += activityCard(act, day, i);
     });
   }
@@ -640,13 +723,14 @@ function itineraryHTML() {
   const todosDone = (day.todos || []).filter((t) => t.done).length;
   return `
   <div class="view-head">
-    <div><h2>每日行程</h2><p>${esc(room.destination)} · ${tripDays(room.startDate, room.endDate)} 天 · 拖动点位即可调整顺序，路线会自动重算。</p></div>
+    <div><h2>每日行程</h2><p>${esc(room.destination)} · ${tripDays(room.startDate, room.endDate)} 天 · 点位绑定高德坐标，路线与耗时实时获取。</p></div>
     <div class="vh-actions">
       <button class="btn btn-ghost btn-sm" data-action="add-day">${ic('plus')}加一天</button>
       <button class="btn btn-ghost btn-sm" data-action="day-settings">${ic('settings')}当天设置</button>
       <button class="btn btn-primary btn-sm" data-action="add-activity">${ic('plus')}添加点位</button>
     </div>
   </div>
+  ${legacyCount ? `<div class="coord-banner">${ic('alert')}发现 ${legacyCount} 个旧点位未绑定高德 POI/GCJ-02 坐标。<button data-action="calibrate-points">用高德搜索校准</button></div>` : ''}
   <div class="day-tabs">
     ${room.days.map((d, i) => `<button class="day-tab ${d.id === day.id ? 'active' : ''}" data-action="select-day" data-day="${esc(d.id)}">
       <div class="dt-day">DAY ${i + 1} · ${esc(weekdayShort(d.date))}</div>
@@ -661,8 +745,9 @@ function itineraryHTML() {
       <h3>${esc(day.title || `第 ${room.days.indexOf(day) + 1} 天`)}</h3>
       <div class="dh-meta">
         <span>${ic('calendar')}${fmtDate(day.date, { year: true })}</span>
-        <span>${ic('clock')}${formatMinutes(stats.minutes + day.activities.reduce((s, a) => s + (a.duration || 0), 0))} 在途与游玩</span>
-        <span>${ic('navigation')}${formatKm(stats.distance)}</span>
+        <span>${ic('navigation')}${TRANSPORT_MODES[mode].label}</span>
+        <span>${ic('clock')}${route?.ok ? formatMinutes(route.minutes + day.activities.reduce((s, a) => s + (a.duration || 0), 0)) + ' 在途与游玩' : '高德路线计算中…'}</span>
+        <span>${ic('map')}${route?.ok ? formatKm(route.distance) : '—'}</span>
         <span>${ic('wallet')}${money(publicCost)} 当日公共花费</span>
       </div>
     </div>
@@ -671,7 +756,7 @@ function itineraryHTML() {
     <div class="day-col">
       ${mapPanel(day)}
       <div class="card timeline-card">
-        <div class="panel-head"><h3 class="panel-title">${ic('clock')}当天时间轴</h3><span class="tiny muted">${acts.length} 个点位 · ${money(stats.cost)} 交通</span></div>
+        <div class="panel-head"><h3 class="panel-title">${ic('clock')}当天时间轴</h3><span class="tiny muted">${acts.length} 个点位 · 高德实时路线</span></div>
         <div class="timeline" id="timeline">${timeline}</div>
         ${acts.length ? `<div class="timeline-foot"><button class="add-activity-btn" data-action="add-activity">${ic('plus')}继续添加点位</button></div>` : ''}
       </div>
@@ -696,14 +781,14 @@ function itineraryHTML() {
         ${dExpense.length ? `<div class="day-expense-mini">
           ${dExpense.slice(0, 4).map((e) => `<div class="de-row"><span class="cat-dot" style="background:${EXPENSE_CATS[e.category]?.color || '#879a8f'}"></span><span>${esc(e.title)}</span><b>${money(e.amount)}</b></div>`).join('')}
           <div class="de-total"><span>当日合计</span><b>${money(dayCost)}</b></div>
-        </div>` : `<div class="tiny muted" style="padding:6px 0 2px">今天还没有记账，交通预算约 ${money(stats.cost)}。</div>`}
-        <div style="margin-top:10px;font-size:9.5px;color:var(--muted-2);display:flex;justify-content:space-between"><span>交通估算</span><span>${money(stats.cost)}</span></div>
+        </div>` : `<div class="tiny muted" style="padding:6px 0 2px">今天还没有记账。</div>`}
+        <div style="margin-top:10px;font-size:9.5px;color:var(--muted-2);display:flex;justify-content:space-between"><span>交通费用</span><span>以实际支付为准</span></div>
       </div>
 
       <div class="card day-side-card">
         <h3 class="panel-title">${ic('navigation')}当天路线</h3>
-        <div style="font-size:10.5px;color:var(--muted);line-height:1.8">
-          ${acts.length ? acts.map((a, i) => `${i + 1}. ${esc(a.title)}${a.time ? ` · ${esc(a.time)}` : ''}`).join('<br>') : '还没有点位。'}
+        <div class="route-list">
+          ${acts.length ? acts.map((a, i) => `<div class="route-list-row"><span class="rl-num">${i + 1}</span><span class="rl-name">${esc(a.title)}</span><span class="rl-time">${esc(a.time || '')}</span>${a.lng != null ? `<a class="rl-nav" href="https://uri.amap.com/marker?position=${a.lng},${a.lat}&name=${encodeURIComponent(a.title)}&src=tripmates&coordinate=gaode&callnative=1" target="_blank" rel="noopener" title="高德打开">${ic('navigation')}</a>` : ''}</div>`).join('') : '还没有点位。'}
         </div>
         <div class="day-actions" style="margin-top:12px">
           <button data-action="day-settings">${ic('edit')}编辑当天</button>
@@ -718,14 +803,16 @@ function mountItinerary() {
   const day = currentDay();
   const el = document.getElementById('day-map');
   if (!day || !el) return;
-  if (activeMap) { activeMap = null; }
+  if (activeMap) { try { activeMap.destroy(); } catch (_) {} activeMap = null; }
   activeMap = new TripMap(el, {
     center: day.activities.find((a) => a.lat != null) || S.room.center,
     points: day.activities,
+    route: routeFor(day),
     mode: day.transportMode,
     onMarker: (act) => window.dispatchEvent(new CustomEvent('tm:open-activity', { detail: { dayId: day.id, activityId: act.id } }))
   });
-  // 拖拽排序
+  ensureDayRoute(day);
+  ensurePointWeather(day);
   const timeline = document.getElementById('timeline');
   if (!timeline) return;
   let dragId = null;
@@ -913,7 +1000,7 @@ function expenseItemHTML(exp, room) {
       <div class="exp-sub"><span>${fmtDate(exp.date)}</span><span class="dot-sep"></span><span>${esc(cat.label)}</span><span class="dot-sep"></span><span>${esc(payer.name)} 付款</span><span class="dot-sep"></span><span>${splitLabel}</span></div>
       <div class="exp-participants">${participants.slice(0, 5).map((p) => avatar(p, 'xs')).join('')}${participants.length > 5 ? `<span class="more-p">+${participants.length - 5}</span>` : ''}${exp.note ? `<span style="font-size:8.5px;color:var(--muted-2);margin-left:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(exp.note)}</span>` : ''}</div>
     </div>
-    <div class="exp-amount"><b>${money(exp.amount)}</b><span>${exp.splitType === 'personal' ? '不计入 AA' : `${participants.length ? money(exp.amount / participants.length) : '—'}/人`}</span>${exp.receipt ? `<img class="exp-receipt" src="${exp.receipt}" alt="凭证" data-action="view-receipt" data-id="${esc(exp.id)}">` : ''}</div>
+    <div class="exp-amount"><b>${money(exp.amount)}</b><span>${exp.splitType === 'personal' ? '不计入 AA' : `${participants.length ? money(exp.amount / participants.length) : '—'}/人`}</span>${exp.receipt ? `<img class="exp-receipt" src="${esc(imageUrl(exp.receipt))}" alt="凭证" data-action="view-receipt" data-id="${esc(exp.id)}">` : ''}</div>
     <div class="exp-actions"><button data-action="edit-expense" data-id="${esc(exp.id)}" title="编辑">${ic('edit')}</button>${canDelete ? `<button class="danger" data-action="delete-expense" data-id="${esc(exp.id)}" title="删除">${ic('trash')}</button>` : ''}</div>
   </div>`;
 }
@@ -1107,27 +1194,73 @@ function weatherSection(room, weather) {
   </div>`;
 }
 
-function photoSection(room) {
-  const dest = destOf(room);
-  let spots = (dest?.photoSpots || []).slice(0, 6);
-  if (!spots.length) {
-    const c = room.center || { lat: 30.5, lng: 104 };
-    spots = [
-      { name: '老城高点', lat: c.lat + 0.01, lng: c.lng + 0.01, reason: '爬到高处俯瞰老城屋顶，日落前一小时光线最柔。', bestTime: '傍晚 17:30', tip: '带长焦，避开正午顶光。', tag: '城市' },
-      { name: '在地咖啡馆', lat: c.lat - 0.008, lng: c.lng + 0.012, reason: '找一家有窗景的咖啡馆，把旅途的松弛感拍进去。', bestTime: '下午 15:00', tip: '先点单再拍，别影响其他客人。', tag: '生活感' },
-      { name: '河边步道', lat: c.lat + 0.015, lng: c.lng - 0.01, reason: '水面倒影和步道曲线很适合拍走动的人像。', bestTime: '日落 18:30', tip: '逆光拍摄提高曝光补偿。', tag: '日落' }
-    ];
-  }
-  return `<div class="card card-pad" style="margin-bottom:18px">
-    <div class="panel-head"><h3 class="panel-title">${ic('camera')}网红打卡点推荐</h3><span class="tiny muted">${esc(room.destination)}精选 · 点击加入某天</span></div>
-    <div class="photo-scroll">
-      ${spots.map((s, i) => `<div class="photo-card">
-        <div class="photo-visual">${sceneSvg(room.scene || 'city', i + 2)}<span class="photo-tag">${esc(s.tag || '打卡')}</span></div>
-        <div class="photo-body"><h4>${esc(s.name)}</h4><p>${esc(s.reason || '')}</p><div class="photo-meta">${ic('clock')}${esc(s.bestTime || '全天')}</div><button class="photo-add" data-action="add-photo" data-spot="${i}">${ic('plus')}加入行程</button></div>
-      </div>`).join('')}
+function mediaHTML() {
+  const room = S.room;
+  const tab = S.mediaTab || 'checkins';
+  const checkins = room.checkins || [];
+  const photos = room.photos || { inspiration: [], results: [] };
+  const inspiration = photos.inspiration || [];
+  const results = [...(photos.results || [])];
+  if (tab === 'results' && S.photoFilter === 'hot') results.sort((a, b) => (b.likes || []).length - (a.likes || []).length);
+  const list = tab === 'inspiration' ? inspiration : results;
+  const doneCount = checkins.filter((c) => c.done).length;
+  const me = S.user?.id;
+  const canDelete = (item) => item.userId === me || item.createdBy === me || isOwner(room);
+
+  return `
+  <div class="view-head">
+    <div><h2>旅拍</h2><p>打卡点全部手动创建；灵感库和成片库由旅伴一起上传。照片存入 Supabase Storage。</p></div>
+    <div class="vh-actions">
+      ${tab === 'checkins'
+        ? `<button class="btn btn-primary btn-sm" data-action="add-checkin">${ic('plus')}新增打卡点</button>`
+        : `<button class="btn btn-primary btn-sm" data-action="photo-upload" data-library="${tab}">${ic('upload')}上传${tab === 'inspiration' ? '灵感' : '成片'}</button>`}
     </div>
-  </div>`;
+  </div>
+
+  <div class="media-tabs">
+    <button class="media-tab ${tab === 'checkins' ? 'active' : ''}" data-action="media-tab" data-tab="checkins">${ic('flag')}打卡点<span class="count-pill">${doneCount}/${checkins.length}</span></button>
+    <button class="media-tab ${tab === 'inspiration' ? 'active' : ''}" data-action="media-tab" data-tab="inspiration">${ic('image')}灵感库<span class="count-pill">${inspiration.length}</span></button>
+    <button class="media-tab ${tab === 'results' ? 'active' : ''}" data-action="media-tab" data-tab="results">${ic('camera')}成片库<span class="count-pill">${results.length}</span></button>
+    ${tab === 'results' ? `<div class="photo-filter"><button class="${S.photoFilter === 'all' ? 'active' : ''}" data-action="photo-filter" data-filter="all">全部</button><button class="${S.photoFilter === 'hot' ? 'active' : ''}" data-action="photo-filter" data-filter="hot">${ic('heart')}优质大片</button></div>` : ''}
+  </div>
+
+  ${tab === 'checkins' ? `
+    ${checkins.length ? `<div class="checkin-grid">
+      ${checkins.map((c) => `<article class="checkin-card ${c.done ? 'done' : ''}">
+        ${c.photo ? `<button class="checkin-photo" data-action="checkin-edit" data-id="${esc(c.id)}"><img src="${esc(imageUrl(c.photo))}" alt="${esc(c.title)}" loading="lazy"></button>` : `<button class="checkin-photo placeholder" data-action="checkin-edit" data-id="${esc(c.id)}">${ic('flag')}<span>手动打卡点</span></button>`}
+        <div class="checkin-body">
+          <div class="checkin-top"><h4>${esc(c.title)}</h4><span class="chip ${c.done ? 'green' : 'line'}">${c.done ? '已打卡' : '待打卡'}</span></div>
+          ${c.address ? `<div class="checkin-addr">${ic('pin')}${esc(c.address)}</div>` : ''}
+          ${c.note ? `<p>${esc(c.note)}</p>` : ''}
+          <div class="checkin-foot">
+            ${avatar(memberOf(room, c.createdBy), 'xs')}<span>${esc(c.createdByName || memberOf(room, c.createdBy).name)} · ${timeAgo(c.createdAt)}</span>
+            <span class="spacer"></span>
+            <button class="btn ${c.done ? 'btn-soft' : 'btn-ghost'} btn-sm" data-action="checkin-toggle" data-id="${esc(c.id)}">${c.done ? ic('check') + '已完成' : '标记完成'}</button>
+            ${c.createdBy === me || isOwner(room) ? `<button class="ic-btn danger" data-action="checkin-delete" data-id="${esc(c.id)}" title="删除">${ic('trash')}</button>` : ''}
+          </div>
+          ${c.lat != null ? `<a class="checkin-nav" href="https://uri.amap.com/marker?position=${c.lng},${c.lat}&name=${encodeURIComponent(c.title)}&src=tripmates&coordinate=gaode&callnative=1" target="_blank" rel="noopener">${ic('navigation')}高德打开</a>` : ''}
+        </div>
+      </article>`).join('')}
+    </div>` : `<div class="card empty-state"><div class="empty-ic">${ic('flag')}</div><h4>还没有打卡点</h4><p>打卡点需要你手动新增：搜索高德 POI、地图选点，上传照片并记录备注。</p><button class="btn btn-primary btn-sm" data-action="add-checkin">${ic('plus')}新增第一个打卡点</button></div>`}
+  ` : `
+    ${list.length ? `<div class="photo-grid ${tab === 'results' ? 'results' : ''}">
+      ${list.map((p) => `<article class="photo-tile">
+        <button class="photo-image" data-action="photo-open" data-library="${tab}" data-id="${esc(p.id)}"><img src="${esc(imageUrl(p.path))}" alt="${esc(p.caption || '旅拍图片')}" loading="lazy"></button>
+        <div class="photo-info">
+          <div class="photo-caption">${esc(p.caption || '旅行记录')}</div>
+          <div class="photo-by">${avatar({ name: p.userName, color: p.userColor }, 'xs')}<span>${esc(p.userName)}</span><span class="dot-sep"></span><span>${timeAgo(p.createdAt)}</span></div>
+          <div class="photo-actions">
+            <button class="${(p.likes || []).includes(me) ? 'liked' : ''}" data-action="photo-like" data-library="${tab}" data-id="${esc(p.id)}">${ic('heart')}${(p.likes || []).length}</button>
+            <button data-action="photo-open" data-library="${tab}" data-id="${esc(p.id)}">${ic('message')}${(p.comments || []).length}</button>
+            ${canDelete(p) ? `<button class="del" data-action="photo-delete" data-library="${tab}" data-id="${esc(p.id)}">${ic('trash')}</button>` : ''}
+          </div>
+        </div>
+      </article>`).join('')}
+    </div>` : `<div class="card empty-state"><div class="empty-ic">${ic(tab === 'inspiration' ? 'image' : 'camera')}</div><h4>${tab === 'inspiration' ? '灵感库还是空的' : '成片库还是空的'}</h4><p>${tab === 'inspiration' ? '上传喜欢的拍照姿势、动作参考，让旅伴一起找感觉。' : '把旅途中的真实照片传上来，收获旅伴的点赞和评论。'}</p><button class="btn btn-primary btn-sm" data-action="photo-upload" data-library="${tab}">${ic('upload')}上传第一张</button></div>`}
+  `}
+  <div class="media-note">${ic('shield')}图片仅旅程成员可见；自己可删除自己上传的图片，房主拥有最高管理权限。</div>`;
 }
+
 
 function prepHTML() {
   const room = S.room;
@@ -1159,8 +1292,6 @@ function prepHTML() {
   </div>
 
   ${weather ? weatherSection(room, weather) : `<div class="card card-pad" style="margin-bottom:18px"><div class="panel-head"><h3 class="panel-title">${ic('sun')}天气与穿搭</h3><span class="tiny muted">正在获取天气…</span></div><div class="weather-grid">${[1, 2, 3, 4, 5].map(() => '<div class="weather-day"><div class="skeleton" style="height:9px;width:50%;margin:0 auto 8px"></div><div class="skeleton" style="height:24px;width:36%;margin:0 auto 6px"></div><div class="skeleton" style="height:9px;width:64%;margin:0 auto"></div></div>').join('')}</div></div>`}
-
-  ${photoSection(room)}
 
   <div class="prep-grid">
     <div class="card card-pad">
@@ -1219,11 +1350,3 @@ function prepHTML() {
 }
 
 /* 供 modals 使用 */
-export function destinationPhotoSpots(room) {
-  const dest = destOf(room);
-  return dest?.photoSpots || [];
-}
-
-export function expensesList() {
-  return (S.room?.expenses || []).slice().sort((a, b) => (b.date || '').localeCompare(a.date || '') || String(b.createdAt).localeCompare(String(a.createdAt)));
-}

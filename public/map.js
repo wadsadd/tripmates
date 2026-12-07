@@ -250,34 +250,40 @@ export class TripMap {
   }
 
   async init() {
-    try {
-      await loadAmap();
-      if (this.destroyed) return;
-      const opts = {
-        zoom: this.options.zoom || 12,
-        center: this.options.center && Number.isFinite(Number(this.options.center.lng))
-          ? [Number(this.options.center.lng), Number(this.options.center.lat)] : [100.2676, 25.6065],
-        viewMode: '2D',
-        mapStyle: 'amap://styles/whitesmoke',
-        resizeEnable: true
-      };
-      this.map = new window.AMap.Map(this.el, opts);
-      this.el.innerHTML = '';
-      this.map.addControl(new window.AMap.Scale({ position: 'LB' }));
-      this.map.addControl(new window.AMap.ToolBar({ position: 'RT', offset: [50, 10] }));
-      if (this.pickMode) {
-        this.el.classList.add('amap-pick-mode');
-        this.map.on('click', (e) => {
-          if (this.onPick) this.onPick(e.lnglat.getLat(), e.lnglat.getLng());
-        });
-      }
-      this.ready = true;
-      this.draw();
-      this.fit();
-    } catch (err) {
-      this.showError(err.message);
+  try {
+    await loadAmap();
+    if (this.destroyed) return;
+    const opts = {
+      zoom: this.options.zoom || 12,
+      center: this.options.center && Number.isFinite(Number(this.options.center.lng))
+        ? [Number(this.options.center.lng), Number(this.options.center.lat)] : [100.2676, 25.6065],
+      viewMode: '2D',
+      mapStyle: 'amap://styles/whitesmoke',
+      resizeEnable: true
+    };
+    this.map = new window.AMap.Map(this.el, opts);
+    this.el.innerHTML = '';
+
+    // 新增：等待插件加载完成
+    await new Promise(resolve => {
+      this.map.plugin(['AMap.Scale','AMap.ToolBar'], resolve);
+    });
+    this.map.addControl(new window.AMap.Scale({ position: 'LB' }));
+    this.map.addControl(new window.AMap.ToolBar({ position: 'RT', offset: [50, 10] }));
+
+    if (this.pickMode) {
+      this.el.classList.add('amap-pick-mode');
+      this.map.on('click', (e) => {
+        if (this.onPick) this.onPick(e.lnglat.getLat(), e.lnglat.getLng());
+      });
     }
+    this.ready = true;
+    this.draw();
+    this.fit();
+  } catch (err) {
+    this.showError(err.message);
   }
+}
 
   showError(message) {
     if (!this.el.isConnected) return;

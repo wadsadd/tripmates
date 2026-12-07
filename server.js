@@ -1627,7 +1627,7 @@ function serveFile(res, file) {
   if (ext === '.html') {
     headers['Content-Security-Policy'] = [
       "default-src 'self'",
-      "script-src 'self' 'unsafe-inline' https://webapi.amap.com https://*.amap.com",
+      "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://webapi.amap.com https://*.amap.com",
       "style-src 'self' 'unsafe-inline' https://*.amap.com",
       "img-src 'self' data: blob: https://*.amap.com https://*.autonavi.com https://tile.openstreetmap.org https://*.tile.openstreetmap.org https://*.basemaps.cartocdn.com",
       "connect-src 'self' https://*.amap.com https://*.autonavi.com https://api.open-meteo.com",

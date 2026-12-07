@@ -72,11 +72,7 @@ export function loadAmap() {
       const script = document.createElement('script');
       script.dataset.amapLoader = '1';
       script.async = true;
-      const plugins = [
-        'AMap.Scale', 'AMap.ToolBar', 'AMap.Driving', 'AMap.Walking', 'AMap.Transfer',
-        'AMap.Riding', 'AMap.PlaceSearch', 'AMap.AutoComplete', 'AMap.Geocoder'
-      ].join(',');
-      script.src = `https://webapi.amap.com/maps?v=2.0&key=${encodeURIComponent(cfg.amapKey)}&plugin=${plugins}`;
+      script.src = `https://webapi.amap.com/maps?v=2.0&key=${encodeURIComponent(cfg.amapKey)}`;
       script.onload = () => {
         clearTimeout(timer);
         if (!window.AMap) reject(new Error('高德地图返回异常（常见原因：域名白名单 INVALID_USER_DOMAIN / Key 类型 / 安全密钥）'));
@@ -127,9 +123,15 @@ export async function ensureAmapPlugins(names = []) {
       reject(err);
     }
   });
+  const deadline = Date.now() + 10000;
+  while (Date.now() < deadline) {
+    const stillMissing = names.filter((name) => !amapClassExists(AMap, name));
+    if (!stillMissing.length) return AMap;
+    await new Promise((resolve) => setTimeout(resolve, 120));
+  }
   const stillMissing = names.filter((name) => !amapClassExists(AMap, name));
-  if (stillMissing.length) throw new Error('高德插件未就绪：' + stillMissing.join(', '));
-  return AMap;
+  console.warn('[amap] 插件未就绪：', stillMissing.join(', '));
+  throw new Error('高德插件未就绪：' + stillMissing.join(', ') + '（请检查 CSP 是否允许 unsafe-eval、Key 域名白名单与网络）');
 }
 
 /* ------------------------------------------------------------------ */
@@ -286,13 +288,6 @@ export class TripMap {
     try {
       const AMap = await loadAmap();
       if (this.destroyed) return;
-      try {
-        await ensureAmapPlugins(MAP_UI_PLUGINS);
-      } catch (pluginErr) {
-        // UI 控件不是地图核心能力：缺控件时地图仍应可用。
-        console.warn('[amap] UI 控件插件加载失败，将跳过控件：', pluginErr.message);
-      }
-      if (this.destroyed) return;
       const opts = {
         zoom: this.options.zoom || 12,
         center: this.options.center && Number.isFinite(Number(this.options.center.lng))
@@ -301,16 +296,8 @@ export class TripMap {
         mapStyle: 'amap://styles/whitesmoke',
         resizeEnable: true
       };
-      this.map = new AMap.Map(this.el, opts);
       this.el.innerHTML = '';
-      if (typeof AMap.Scale === 'function') {
-        try { this.map.addControl(new AMap.Scale({ position: 'LB' })); }
-        catch (err) { console.warn('[amap] Scale 控件创建失败：', err.message); }
-      }
-      if (typeof AMap.ToolBar === 'function') {
-        try { this.map.addControl(new AMap.ToolBar({ position: 'RT', offset: [50, 10] })); }
-        catch (err) { console.warn('[amap] ToolBar 控件创建失败：', err.message); }
-      }
+      this.map = new AMap.Map(this.el, opts);
       if (!this.map) throw new Error('高德地图实例创建失败');
       if (this.pickMode) {
         this.el.classList.add('amap-pick-mode');
@@ -321,8 +308,27 @@ export class TripMap {
       this.ready = true;
       this.draw();
       this.fit();
+      this.mountControls(AMap);
     } catch (err) {
       this.showError(err.message);
+    }
+  }
+
+  async mountControls(AMap) {
+    try {
+      await ensureAmapPlugins(MAP_UI_PLUGINS);
+    } catch (pluginErr) {
+      console.warn('[amap] UI 控件插件加载失败，将跳过控件：', pluginErr.message);
+      return;
+    }
+    if (this.destroyed || !this.map) return;
+    if (typeof AMap.Scale === 'function') {
+      try { this.map.addControl(new AMap.Scale({ position: 'LB' })); }
+      catch (err) { console.warn('[amap] Scale 控件创建失败：', err.message); }
+    }
+    if (typeof AMap.ToolBar === 'function') {
+      try { this.map.addControl(new AMap.ToolBar({ position: 'RT', offset: [50, 10] })); }
+      catch (err) { console.warn('[amap] ToolBar 控件创建失败：', err.message); }
     }
   }
 

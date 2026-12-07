@@ -249,10 +249,11 @@ export class TripMap {
     this.init();
   }
 
-  async init() {
+async init() {
   try {
     await loadAmap();
     if (this.destroyed) return;
+
     const opts = {
       zoom: this.options.zoom || 12,
       center: this.options.center && Number.isFinite(Number(this.options.center.lng))
@@ -264,10 +265,11 @@ export class TripMap {
     this.map = new window.AMap.Map(this.el, opts);
     this.el.innerHTML = '';
 
-    // 新增：等待插件加载完成
+    // ✅ 全局 AMap.plugin！不是 this.map.plugin
     await new Promise(resolve => {
-      this.map.plugin(['AMap.Scale','AMap.ToolBar'], resolve);
+      window.AMap.plugin(['AMap.Scale', 'AMap.ToolBar'], resolve);
     });
+
     this.map.addControl(new window.AMap.Scale({ position: 'LB' }));
     this.map.addControl(new window.AMap.ToolBar({ position: 'RT', offset: [50, 10] }));
 
@@ -284,6 +286,7 @@ export class TripMap {
     this.showError(err.message);
   }
 }
+
 
   showError(message) {
     if (!this.el.isConnected) return;
